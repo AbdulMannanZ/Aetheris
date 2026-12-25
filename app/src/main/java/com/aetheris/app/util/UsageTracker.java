@@ -8,10 +8,13 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.Drawable;
+import android.os.Handler;
+import android.os.Looper;
 
 import androidx.core.content.ContextCompat;
 
 import com.aetheris.app.R;
+import com.aetheris.app.model.AppGroup;
 
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -21,9 +24,14 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class UsageTracker {
-    private UsageTracker() {}
+    public interface AppsCallback {
+        void onLoaded(List<InstalledApp> apps);
+    }
 
     public static class InstalledApp {
         public final String packageName;
@@ -34,10 +42,13 @@ public final class UsageTracker {
         }
     }
 
-    /**
-     * Queries today's foreground time per package (in minutes) using UsageEvents
-     * for much better accuracy than daily aggregated UsageStats buckets.
-     */
+    private static final ExecutorService APP_LOADER = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static volatile List<InstalledApp> cachedApps = null;
+    private static final Map<String, Drawable> ICON_CACHE = new ConcurrentHashMap<>();
+
+    private UsageTracker() {}
+
     public static Map<String, Integer> getTodayUsageMinutesMap(Context context) {
         Map<String, Integer> minutesMap = new HashMap<>();
         if (!PermissionHelper.hasUsageAccess(context)) return minutesMap;
@@ -73,7 +84,6 @@ public final class UsageTracker {
                     Long resumedAt = activeStart.remove(pkg);
                     if (resumedAt != null && event.getTimeStamp() > resumedAt) {
                         long delta = event.getTimeStamp() - resumedAt;
-                        // Ignore single suspicious >6h spans
                         if (delta < 6 * 3600_000L) {
                             totalMillis.put(pkg, totalMillis.getOrDefault(pkg, 0L) + delta);
                         }
@@ -90,13 +100,21 @@ public final class UsageTracker {
 
             for (Map.Entry<String, Long> entry : totalMillis.entrySet()) {
                 int mins = (int) (entry.getValue() / 60_000L);
-                if (mins > 0) {
-                    minutesMap.put(entry.getKey(), mins);
-                }
+                if (mins > 0) minutesMap.put(entry.getKey(), mins);
             }
         } catch (Exception ignored) {
         }
         return minutesMap;
+    }
+
+    public static int getGroupUsageMinutes(AppGroup group, Map<String, Integer> usageMap) {
+        if (group == null || group.packageNames == null || usageMap == null) return 0;
+        int total = 0;
+        for (String pkg : group.packageNames) {
+            Integer m = usageMap.get(pkg);
+            if (m != null) total += m;
+        }
+        return total;
     }
 
     public static int getTodayUsageMinutesFor(Context context, String packageName) {
@@ -104,7 +122,38 @@ public final class UsageTracker {
         return m != null ? m : 0;
     }
 
+    /** Pre-warms app list + icons off the main thread so tab switching is completely instant. */
+    public static void preloadAppsAsync(Context context) {
+        if (cachedApps != null) return;
+        final Context appCtx = context.getApplicationContext();
+        APP_LOADER.execute(() -> {
+            List<InstalledApp> list = queryLaunchableApps(appCtx);
+            cachedApps = list;
+        });
+    }
+
+    public static void loadLaunchableAppsAsync(Context context, AppsCallback callback) {
+        List<InstalledApp> existing = cachedApps;
+        if (existing != null) {
+            callback.onLoaded(existing);
+            return;
+        }
+        final Context appCtx = context.getApplicationContext();
+        APP_LOADER.execute(() -> {
+            List<InstalledApp> list = queryLaunchableApps(appCtx);
+            cachedApps = list;
+            MAIN.post(() -> callback.onLoaded(list));
+        });
+    }
+
     public static List<InstalledApp> getLaunchableApps(Context context) {
+        if (cachedApps != null) return cachedApps;
+        List<InstalledApp> list = queryLaunchableApps(context.getApplicationContext());
+        cachedApps = list;
+        return list;
+    }
+
+    private static List<InstalledApp> queryLaunchableApps(Context context) {
         List<InstalledApp> result = new ArrayList<>();
         try {
             PackageManager pm = context.getPackageManager();
@@ -123,6 +172,12 @@ public final class UsageTracker {
                 String label = labelSeq != null ? labelSeq.toString().trim() : pkg;
                 if (label.isEmpty()) label = pkg;
                 result.add(new InstalledApp(pkg, label));
+                if (!ICON_CACHE.containsKey(pkg)) {
+                    try {
+                        ICON_CACHE.put(pkg, ri.loadIcon(pm));
+                    } catch (Exception ignored) {
+                    }
+                }
             }
             Collections.sort(result, (a, b) -> {
                 boolean aPop = isCommonDistraction(a.packageName);
@@ -157,10 +212,17 @@ public final class UsageTracker {
     }
 
     public static Drawable loadAppIcon(Context context, String packageName) {
+        if (packageName == null) {
+            return ContextCompat.getDrawable(context, R.drawable.ic_aetheris_logo);
+        }
+        Drawable cached = ICON_CACHE.get(packageName);
+        if (cached != null) return cached;
         try {
             PackageManager pm = context.getPackageManager();
             ApplicationInfo info = pm.getApplicationInfo(packageName, 0);
-            return pm.getApplicationIcon(info);
+            Drawable d = pm.getApplicationIcon(info);
+            ICON_CACHE.put(packageName, d);
+            return d;
         } catch (Exception e) {
             return ContextCompat.getDrawable(context, R.drawable.ic_aetheris_logo);
         }

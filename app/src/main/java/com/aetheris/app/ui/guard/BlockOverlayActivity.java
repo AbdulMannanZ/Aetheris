@@ -19,12 +19,14 @@ import com.aetheris.app.util.UsageTracker;
 public class BlockOverlayActivity extends AppCompatActivity {
     public static final String EXTRA_PACKAGE_NAME = "pkg";
     public static final String EXTRA_APP_LABEL = "label";
+    public static final String EXTRA_GROUP_NAME = "group_name";
     public static final String EXTRA_THRESHOLD_MINS = "threshold";
     public static final String EXTRA_USED_MINS = "used";
     public static final String EXTRA_FOCUS_LOCK = "focus_lock";
 
     private String pkg;
     private String appLabel;
+    private String groupName;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -33,6 +35,7 @@ public class BlockOverlayActivity extends AppCompatActivity {
 
         pkg = getIntent().getStringExtra(EXTRA_PACKAGE_NAME);
         appLabel = getIntent().getStringExtra(EXTRA_APP_LABEL);
+        groupName = getIntent().getStringExtra(EXTRA_GROUP_NAME);
         int threshold = getIntent().getIntExtra(EXTRA_THRESHOLD_MINS, 30);
         int used = getIntent().getIntExtra(EXTRA_USED_MINS, 0);
         boolean focusLock = getIntent().getBooleanExtra(EXTRA_FOCUS_LOCK, false);
@@ -54,10 +57,16 @@ public class BlockOverlayActivity extends AppCompatActivity {
             tvSubtitle.setText(appLabel + " is resting until your focus timer ends ("
                     + FormatUtil.formatCountdown(rem) + " left).");
         } else {
-            tvBadge.setText("THRESHOLD REACHED");
+            String badgeLabel = (groupName != null && !groupName.isEmpty())
+                    ? groupName.toUpperCase() + " LIMIT REACHED"
+                    : "THRESHOLD REACHED";
+            tvBadge.setText(badgeLabel);
             tvTitle.setText("Pause for a breath");
+            String scope = (groupName != null && !groupName.isEmpty())
+                    ? "your " + groupName + " group"
+                    : appLabel;
             tvSubtitle.setText("You've spent " + FormatUtil.formatMinutesLong(used)
-                    + " on " + appLabel + " today (limit: " + FormatUtil.formatMinutesLong(threshold) + ").");
+                    + " in " + scope + " today (limit: " + FormatUtil.formatMinutesLong(threshold) + ").");
         }
 
         AetherisAiEngine helper = new AetherisAiEngine(this);

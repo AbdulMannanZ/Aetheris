@@ -4,17 +4,14 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Warm terracotta sun centered inside safe zone -->
     <path
-        android:fillColor="#D96B4F"
+        android:fillColor="#D47657"
         android:pathData="M54,49 m-10,0 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0" />
-    <!-- Pine teal threshold arch scaled comfortably inside adaptive icon safe zone (66dp) -->
     <path
-        android:fillColor="#1B4D4E"
+        android:fillColor="#F5F7F2"
         android:fillType="evenOdd"
         android:pathData="M34,72 L34,52 C34,40.95 42.95,32 54,32 C65.05,32 74,40.95 74,52 L74,72 L63,72 L63,52.5 C63,47.53 58.97,43.5 54,43.5 C49.03,43.5 45,47.53 45,52.5 L45,72 Z" />
-    <!-- Subtle calm horizon line -->
     <path
-        android:fillColor="#1B4D4E"
+        android:fillColor="#F5F7F2"
         android:pathData="M30,72 L78,72 C79.66,72 81,73.34 81,75 C81,76.66 79.66,78 78,78 L30,78 C28.34,78 27,76.66 27,75 C27,73.34 28.34,72 30,72 Z" />
 </vector>

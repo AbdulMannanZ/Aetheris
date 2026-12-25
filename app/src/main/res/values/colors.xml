@@ -1,31 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Core 3-Color Warm Minimalist Palette -->
-    <!-- 1. Primary: Deep Pine Teal -->
-    <color name="aetheris_teal">#1B4D4E</color>
-    <color name="aetheris_teal_dark">#133839</color>
-    <color name="aetheris_teal_muted">#497273</color>
-    <color name="aetheris_teal_soft">#E6F0EF</color>
-    <color name="aetheris_teal_tint">#D4E5E3</color>
+    <!-- Rich Alpine Green Palette (inspired by iPhone 13 Alpine Green & warm linen-sage paper) -->
+    <!-- 1. Primary: Deep Alpine Green -->
+    <color name="aetheris_teal">#244F3E</color>
+    <color name="aetheris_teal_dark">#163529</color>
+    <color name="aetheris_teal_muted">#496F60</color>
+    <color name="aetheris_teal_soft">#D9E5DD</color>
+    <color name="aetheris_teal_tint">#C0D3C7</color>
 
-    <!-- 2. Neutral Canvas: Warm Alabaster Cream -->
-    <color name="aetheris_cream">#F7F5F0</color>
-    <color name="aetheris_surface">#FFFFFF</color>
-    <color name="aetheris_surface_alt">#F0EDE6</color>
-    <color name="aetheris_divider">#E6E2DA</color>
-    <color name="aetheris_ink">#1C2424</color>
-    <color name="aetheris_ink_secondary">#5E6B69</color>
-    <color name="aetheris_ink_tertiary">#8C9794</color>
+    <!-- 2. Grounded Canvas: Warm Sage-Stone Paper (never harsh blinding white) -->
+    <color name="aetheris_cream">#E8ECE5</color>
+    <color name="aetheris_surface">#F5F7F2</color>
+    <color name="aetheris_surface_alt">#DCE1D8</color>
+    <color name="aetheris_divider">#CBD2C6</color>
+    <color name="aetheris_ink">#17231D</color>
+    <color name="aetheris_ink_secondary">#495951</color>
+    <color name="aetheris_ink_tertiary">#74837B</color>
 
-    <!-- 3. Accent: Warm Terracotta Coral -->
-    <color name="aetheris_coral">#D96B4F</color>
-    <color name="aetheris_coral_dark">#BD563C</color>
-    <color name="aetheris_coral_soft">#FBEAE5</color>
+    <!-- 3. Accent: Muted Terracotta Clay -->
+    <color name="aetheris_coral">#C86446</color>
+    <color name="aetheris_coral_dark">#A34B31</color>
+    <color name="aetheris_coral_soft">#F0DDD6</color>
 
-    <!-- Soft Derived Highlight -->
-    <color name="aetheris_sand">#C99A4E</color>
-    <color name="aetheris_sand_soft">#F6EFE2</color>
+    <!-- Soft Derived Highlight: Antique Brass -->
+    <color name="aetheris_sand">#B88B44</color>
+    <color name="aetheris_sand_soft">#EDE4D2</color>
 
-    <color name="white">#FFFFFF</color>
+    <color name="white">#F8FAF6</color>
     <color name="transparent">#00000000</color>
 </resources>

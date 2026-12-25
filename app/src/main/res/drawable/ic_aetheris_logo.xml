@@ -1,29 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Crisp 3-color geometric mark: tranquil threshold arch opening onto a warm sun horizon -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="48dp"
     android:height="48dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Warm Alabaster rounded backdrop -->
+    <!-- Deep Alpine Green rounded square backdrop -->
     <path
-        android:fillColor="#F7F5F0"
+        android:fillColor="#244F3E"
         android:pathData="M24,0 L84,0 C97.25,0 108,10.75 108,24 L108,84 C108,97.25 97.25,108 84,108 L24,108 C10.75,108 0,97.25 0,84 L0,24 C0,10.75 10.75,0 24,0 Z" />
 
-    <!-- Soft warm sun disk rising through the threshold -->
+    <!-- Soft warm clay sun rising through threshold -->
     <path
-        android:fillColor="#D96B4F"
-        android:pathData="M54,48 m-14,0 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0" />
+        android:fillColor="#D47657"
+        android:pathData="M54,49 m-14,0 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0" />
 
-    <!-- Outer Pine Teal calm arch / doorway -->
+    <!-- Warm linen-ivory calm doorway arch -->
     <path
-        android:fillColor="#1B4D4E"
+        android:fillColor="#F5F7F2"
         android:fillType="evenOdd"
-        android:pathData="M26,80 L26,52 C26,36.54 38.54,24 54,24 C69.46,24 82,36.54 82,52 L82,80 L67,80 L67,53 C67,45.82 61.18,40 54,40 C46.82,40 41,45.82 41,53 L41,80 Z" />
+        android:pathData="M27,79 L27,52 C27,37.09 39.09,25 54,25 C68.91,25 81,37.09 81,52 L81,79 L66.5,79 L66.5,53 C66.5,46.1 60.9,40.5 54,40.5 C47.1,40.5 41.5,46.1 41.5,53 L41.5,79 Z" />
 
     <!-- Crisp horizon grounding bar -->
     <path
-        android:fillColor="#1B4D4E"
-        android:pathData="M20,80 L88,80 C90.21,80 92,81.79 92,84 C92,86.21 90.21,88 88,88 L20,88 C17.79,88 16,86.21 16,84 C16,81.79 17.79,80 20,80 Z" />
+        android:fillColor="#F5F7F2"
+        android:pathData="M21,79 L87,79 C89.21,79 91,80.79 91,83 C91,85.21 89.21,87 87,87 L21,87 C18.79,87 17,85.21 17,83 C17,80.79 18.79,79 21,79 Z" />
 </vector>

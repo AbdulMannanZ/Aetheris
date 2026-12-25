@@ -11,7 +11,6 @@ import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -22,8 +21,8 @@ import androidx.fragment.app.Fragment;
 
 import com.aetheris.app.R;
 import com.aetheris.app.data.AetherisStore;
+import com.aetheris.app.model.AppGroup;
 import com.aetheris.app.model.DayStats;
-import com.aetheris.app.model.GuardedApp;
 import com.aetheris.app.model.UserProfile;
 import com.aetheris.app.ui.recap.WeeklyRecapActivity;
 import com.aetheris.app.util.FormatUtil;
@@ -111,13 +110,10 @@ public class TodayFragment extends Fragment {
             }
         });
 
-        View.OnClickListener openApps = v -> {
-            if (getActivity() instanceof MainActivity) {
-                ((MainActivity) getActivity()).selectTab(MainActivity.TAB_APPS);
-            }
-        };
-        view.findViewById(R.id.btnManageApps).setOnClickListener(openApps);
-        view.findViewById(R.id.btnPickFirstApps).setOnClickListener(openApps);
+        View.OnClickListener openNewGroup = v ->
+                GroupEditorDialog.show(requireContext(), null, this::refreshUi);
+        view.findViewById(R.id.btnManageApps).setOnClickListener(openNewGroup);
+        view.findViewById(R.id.btnPickFirstApps).setOnClickListener(openNewGroup);
 
         switchShield.setOnCheckedChangeListener((btn, checked) -> {
             if (btn.isPressed()) {
@@ -146,6 +142,12 @@ public class TodayFragment extends Fragment {
         viewActive = false;
         passHandler.removeCallbacks(passTicker);
         super.onPause();
+    }
+
+    public void refreshIfVisible() {
+        if (isAdded() && getContext() != null && tvGreeting != null) {
+            refreshUi();
+        }
     }
 
     private void refreshUi() {
@@ -183,7 +185,7 @@ public class TodayFragment extends Fragment {
         }
 
         updateActivePassBanner();
-        populateGuardedApps();
+        populateAppGroups();
     }
 
     private void updateActivePassBanner() {
@@ -193,29 +195,28 @@ public class TodayFragment extends Fragment {
             cardActivePass.setVisibility(View.GONE);
             return;
         }
-        String pkg = pass.getKey();
+        String key = pass.getKey();
         long rem = pass.getValue() - System.currentTimeMillis();
         if (rem <= 0) {
-            store.revokePass(pkg);
+            store.revokePass(key);
             cardActivePass.setVisibility(View.GONE);
             return;
         }
-        GuardedApp app = store.getGuardedApp(pkg);
-        String name = app != null ? app.label : pkg;
+        String name = store.getFriendlyPassName(key);
         cardActivePass.setVisibility(View.VISIBLE);
         tvActivePassTitle.setText("Active pass · " + name);
         tvActivePassCountdown.setText(FormatUtil.formatCountdown(rem) + " remaining");
         btnEndActivePass.setOnClickListener(v -> {
-            store.revokePass(pkg);
+            store.revokePass(key);
             Toast.makeText(requireContext(), name + " pass ended", Toast.LENGTH_SHORT).show();
             refreshUi();
         });
     }
 
-    private void populateGuardedApps() {
+    private void populateAppGroups() {
         guardedAppsContainer.removeAllViews();
-        List<GuardedApp> apps = store.getGuardedApps();
-        if (apps.isEmpty()) {
+        List<AppGroup> groups = store.getAppGroups();
+        if (groups.isEmpty()) {
             emptyGuardedCard.setVisibility(View.VISIBLE);
             return;
         }
@@ -225,107 +226,95 @@ public class TodayFragment extends Fragment {
         LayoutInflater inflater = LayoutInflater.from(requireContext());
         boolean focusLock = store.isStrictFocusBlockingNow();
 
-        for (GuardedApp app : apps) {
-            View card = inflater.inflate(R.layout.item_guarded_app, guardedAppsContainer, false);
-            ImageView icon = card.findViewById(R.id.ivAppIcon);
-            TextView label = card.findViewById(R.id.tvAppLabel);
-            TextView meta = card.findViewById(R.id.tvAppUsageMeta);
-            TextView status = card.findViewById(R.id.tvAppStatusPill);
-            ProgressBar pb = card.findViewById(R.id.pbAppUsage);
+        for (AppGroup group : groups) {
+            View card = inflater.inflate(R.layout.item_app_group, guardedAppsContainer, false);
+            TextView tvName = card.findViewById(R.id.tvGroupName);
+            TextView tvMeta = card.findViewById(R.id.tvGroupUsageMeta);
+            TextView tvStatus = card.findViewById(R.id.tvGroupStatusPill);
+            LinearLayout iconsRow = card.findViewById(R.id.groupIconsRow);
+            ProgressBar pb = card.findViewById(R.id.pbGroupUsage);
 
-            icon.setImageDrawable(UsageTracker.loadAppIcon(requireContext(), app.packageName));
-            label.setText(app.label);
-
-            int used = usageMap.getOrDefault(app.packageName, 0);
-            int limit = Math.max(5, app.thresholdMinutes);
+            tvName.setText(group.name);
+            int count = group.packageNames == null ? 0 : group.packageNames.size();
+            int used = UsageTracker.getGroupUsageMinutes(group, usageMap);
+            int limit = Math.max(5, group.thresholdMinutes);
             int pct = Math.min(100, Math.round((used * 100f) / limit));
             pb.setProgress(pct);
-            meta.setText(FormatUtil.formatMinutesCompact(used) + " / " + FormatUtil.formatMinutesCompact(limit) + " today");
+            tvMeta.setText(FormatUtil.formatMinutesCompact(used) + " / " + FormatUtil.formatMinutesCompact(limit)
+                    + " · " + count + (count == 1 ? " app" : " apps"));
 
-            boolean passActive = store.hasActivePass(app.packageName);
+            // Show up to 6 real app icons cleanly
+            iconsRow.removeAllViews();
+            if (group.packageNames != null) {
+                int iconSize = dp(28);
+                int shown = 0;
+                for (String pkg : group.packageNames) {
+                    if (shown >= 6) break;
+                    ImageView iv = new ImageView(requireContext());
+                    LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(iconSize, iconSize);
+                    ilp.setMarginEnd(dp(6));
+                    iv.setLayoutParams(ilp);
+                    iv.setImageDrawable(UsageTracker.loadAppIcon(requireContext(), pkg));
+                    iconsRow.addView(iv);
+                    shown++;
+                }
+                if (count > 6) {
+                    TextView more = new TextView(requireContext());
+                    more.setText("+" + (count - 6));
+                    more.setTextSize(12f);
+                    more.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_ink_secondary));
+                    iconsRow.addView(more);
+                }
+            }
+
+            long groupPassExp = store.getPassExpiryForGroup(group.id);
+            boolean passActive = groupPassExp > System.currentTimeMillis();
             if (passActive) {
-                long rem = store.getActivePassExpiry(app.packageName) - System.currentTimeMillis();
-                status.setText("Pass " + FormatUtil.formatCountdown(rem));
-                status.setBackgroundResource(R.drawable.bg_pill_coral_soft);
-                status.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
+                long rem = groupPassExp - System.currentTimeMillis();
+                tvStatus.setText("Pass " + FormatUtil.formatCountdown(rem));
+                tvStatus.setBackgroundResource(R.drawable.bg_pill_coral_soft);
+                tvStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
                 pb.setProgressDrawable(ContextCompat.getDrawable(requireContext(), R.drawable.progress_threshold_coral));
             } else if (focusLock) {
-                status.setText("Focus hold");
-                status.setBackgroundResource(R.drawable.bg_pill_coral_soft);
-                status.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
+                tvStatus.setText("Focus hold");
+                tvStatus.setBackgroundResource(R.drawable.bg_pill_coral_soft);
+                tvStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
                 pb.setProgressDrawable(ContextCompat.getDrawable(requireContext(), R.drawable.progress_threshold_coral));
             } else if (used >= limit) {
-                status.setText("Held");
-                status.setBackgroundResource(R.drawable.bg_pill_coral_soft);
-                status.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
+                tvStatus.setText("Held");
+                tvStatus.setBackgroundResource(R.drawable.bg_pill_coral_soft);
+                tvStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
                 pb.setProgressDrawable(ContextCompat.getDrawable(requireContext(), R.drawable.progress_threshold_coral));
             } else {
-                int left = limit - used;
-                status.setText(FormatUtil.formatMinutesCompact(left) + " left");
-                status.setBackgroundResource(R.drawable.bg_pill_teal_soft);
-                status.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_teal));
+                tvStatus.setText(FormatUtil.formatMinutesCompact(limit - used) + " left");
+                tvStatus.setBackgroundResource(R.drawable.bg_pill_teal_soft);
+                tvStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_teal));
                 pb.setProgressDrawable(ContextCompat.getDrawable(requireContext(), R.drawable.progress_threshold_teal));
             }
 
-            card.setOnClickListener(v -> showAppQuickSheet(app, used));
+            card.setOnClickListener(v -> showGroupSheet(group, used));
             guardedAppsContainer.addView(card);
         }
     }
 
-    private void showAppQuickSheet(GuardedApp app, int used) {
-        String[] actions = {"Ask Aetheris for a pass", "Adjust daily threshold", "Remove from guard"};
+    private void showGroupSheet(AppGroup group, int used) {
+        String[] actions = {"Edit group & apps", "Ask Aetheris for a pass", "Delete group"};
         new AlertDialog.Builder(requireContext())
-                .setTitle(app.label + " (" + used + "m / " + app.thresholdMinutes + "m)")
+                .setTitle(group.name + " (" + used + "m / " + group.thresholdMinutes + "m)")
                 .setItems(actions, (d, which) -> {
-                    if (which == 0 && getActivity() instanceof MainActivity) {
-                        ((MainActivity) getActivity()).openCompanionForApp(app.label);
-                    } else if (which == 1) {
-                        showThresholdDialog(app);
+                    if (which == 0) {
+                        GroupEditorDialog.show(requireContext(), group, this::refreshUi);
+                    } else if (which == 1 && getActivity() instanceof MainActivity) {
+                        ((MainActivity) getActivity()).openCompanionForApp(group.name);
                     } else if (which == 2) {
-                        store.removeGuardedApp(app.packageName);
+                        store.deleteAppGroup(group.id);
                         refreshUi();
                     }
                 })
                 .show();
     }
 
-    private void showThresholdDialog(GuardedApp app) {
-        LinearLayout box = new LinearLayout(requireContext());
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(22 * getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad, pad, pad / 2);
-
-        TextView tv = new TextView(requireContext());
-        tv.setText(FormatUtil.formatMinutesLong(app.thresholdMinutes) + " per day");
-        tv.setTextSize(18f);
-        tv.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_teal));
-        box.addView(tv);
-
-        SeekBar sb = new SeekBar(requireContext());
-        sb.setMax(35); // 5m to 180m in 5m steps
-        sb.setProgress(Math.max(0, (app.thresholdMinutes - 5) / 5));
-        sb.setPadding(0, pad / 2, 0, pad / 2);
-        final int[] chosen = {app.thresholdMinutes};
-        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                chosen[0] = 5 + (progress * 5);
-                tv.setText(FormatUtil.formatMinutesLong(chosen[0]) + " per day");
-            }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
-            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
-        });
-        box.addView(sb);
-
-        new AlertDialog.Builder(requireContext())
-                .setTitle("Daily threshold for " + app.label)
-                .setView(box)
-                .setPositiveButton("Save", (d, w) -> {
-                    app.thresholdMinutes = chosen[0];
-                    store.upsertGuardedApp(app);
-                    refreshUi();
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 }

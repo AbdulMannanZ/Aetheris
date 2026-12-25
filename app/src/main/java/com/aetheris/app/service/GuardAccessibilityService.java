@@ -5,9 +5,11 @@ import android.content.Intent;
 import android.view.accessibility.AccessibilityEvent;
 
 import com.aetheris.app.data.AetherisStore;
-import com.aetheris.app.model.GuardedApp;
+import com.aetheris.app.model.AppGroup;
 import com.aetheris.app.ui.guard.BlockOverlayActivity;
 import com.aetheris.app.util.UsageTracker;
+
+import java.util.Map;
 
 public class GuardAccessibilityService extends AccessibilityService {
     private String lastBlockedPkg = "";
@@ -22,7 +24,6 @@ public class GuardAccessibilityService extends AccessibilityService {
         if (pkgSeq == null) return;
         String pkg = pkgSeq.toString();
 
-        // Never block ourselves, system UI, settings, or keyboards
         if (pkg.equals(getPackageName())
                 || pkg.equals("com.android.systemui")
                 || pkg.equals("com.android.settings")
@@ -34,15 +35,16 @@ public class GuardAccessibilityService extends AccessibilityService {
         AetherisStore store = AetherisStore.get(this);
         if (!store.isShieldEnabled()) return;
 
-        GuardedApp app = store.getGuardedApp(pkg);
-        if (app == null || !app.enabled) return;
+        AppGroup group = store.findGroupForPackage(pkg);
+        if (group == null || !group.enabled) return;
 
-        // If user currently holds an active timed pass, let them through cleanly
-        if (store.hasActivePass(pkg)) return;
+        // Pass granted for either this specific app OR its entire group lets it open
+        if (store.hasActivePassForPackage(pkg)) return;
 
         boolean strictFocus = store.isStrictFocusBlockingNow();
-        int usedMinutes = UsageTracker.getTodayUsageMinutesFor(this, pkg);
-        boolean thresholdReached = app.thresholdMinutes > 0 && usedMinutes >= app.thresholdMinutes;
+        Map<String, Integer> usageMap = UsageTracker.getTodayUsageMinutesMap(this);
+        int groupUsedMins = UsageTracker.getGroupUsageMinutes(group, usageMap);
+        boolean thresholdReached = group.thresholdMinutes > 0 && groupUsedMins >= group.thresholdMinutes;
 
         if (!strictFocus && !thresholdReached) return;
 
@@ -57,10 +59,11 @@ public class GuardAccessibilityService extends AccessibilityService {
 
         Intent overlay = new Intent(this, BlockOverlayActivity.class);
         overlay.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        overlay.putExtra(BlockOverlayActivity.EXTRA_PACKAGE_NAME, app.packageName);
-        overlay.putExtra(BlockOverlayActivity.EXTRA_APP_LABEL, app.label);
-        overlay.putExtra(BlockOverlayActivity.EXTRA_THRESHOLD_MINS, app.thresholdMinutes);
-        overlay.putExtra(BlockOverlayActivity.EXTRA_USED_MINS, usedMinutes);
+        overlay.putExtra(BlockOverlayActivity.EXTRA_PACKAGE_NAME, pkg);
+        overlay.putExtra(BlockOverlayActivity.EXTRA_APP_LABEL, group.getLabelFor(pkg));
+        overlay.putExtra(BlockOverlayActivity.EXTRA_GROUP_NAME, group.name);
+        overlay.putExtra(BlockOverlayActivity.EXTRA_THRESHOLD_MINS, group.thresholdMinutes);
+        overlay.putExtra(BlockOverlayActivity.EXTRA_USED_MINS, groupUsedMins);
         overlay.putExtra(BlockOverlayActivity.EXTRA_FOCUS_LOCK, strictFocus);
         startActivity(overlay);
     }

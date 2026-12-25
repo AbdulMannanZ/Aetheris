@@ -24,13 +24,14 @@ import androidx.fragment.app.Fragment;
 import com.aetheris.app.R;
 import com.aetheris.app.ai.AetherisAiEngine;
 import com.aetheris.app.data.AetherisStore;
+import com.aetheris.app.model.AppGroup;
 import com.aetheris.app.model.ChatMessage;
-import com.aetheris.app.model.GuardedApp;
 import com.aetheris.app.ui.recap.WeeklyRecapActivity;
 import com.aetheris.app.util.NotificationHelper;
 import com.aetheris.app.util.UsageTracker;
 
 import java.util.List;
+import java.util.Locale;
 
 public class CompanionFragment extends Fragment {
     private AetherisStore store;
@@ -64,21 +65,17 @@ public class CompanionFragment extends Fragment {
         btnSend = view.findViewById(R.id.btnSendCompanion);
         tvAiModeBadge = view.findViewById(R.id.tvAiModeBadge);
 
-        boolean hasGemini = !store.getGeminiApiKey().isEmpty();
-        tvAiModeBadge.setText(hasGemini
-                ? "Gemini Live AI · Connected"
-                : "Smart offline gatekeeper · Ready");
+        refreshModeBadgeAndPrompts();
 
         messages = store.getChatMessages();
         if (messages.isEmpty()) {
             String name = store.getProfile().getFirstName();
-            messages.add(ChatMessage.bot("Hey " + name + ". Tell me which app you want to open and why — "
-                    + "I'll unlock a short pass when it matters, or gently hold it if it's just a scrolling urge."));
+            messages.add(ChatMessage.bot("Hey " + name + ". Tell me which app or group you need and the real reason — "
+                    + "I won't hand out free pass loops, and I'll hold firmly if it's just boredom."));
             store.saveChatMessages(messages);
         }
 
         renderAllMessages();
-        populateQuickPrompts();
 
         btnSend.setOnClickListener(v -> sendUserText());
         etInput.setOnEditorActionListener((v, actionId, event) -> {
@@ -92,20 +89,34 @@ public class CompanionFragment extends Fragment {
         view.findViewById(R.id.btnClearChat).setOnClickListener(v -> {
             store.clearChatMessages();
             messages.clear();
-            messages.add(ChatMessage.bot("Fresh slate, " + store.getProfile().getFirstName() + ". How can I help protect your focus right now?"));
+            messages.add(ChatMessage.bot("Fresh slate, " + store.getProfile().getFirstName() + ". How can I protect your focus right now?"));
             store.saveChatMessages(messages);
             renderAllMessages();
         });
 
-        // If navigated from BlockOverlayActivity for a specific app, prefill prompt smoothly
+        applyPendingPrefill();
+    }
+
+    public void applyPendingPrefill() {
+        if (!isAdded() || etInput == null) return;
         if (getActivity() instanceof MainActivity) {
             String prefill = ((MainActivity) getActivity()).consumeCompanionPrefill();
             if (prefill != null && !prefill.isEmpty()) {
-                etInput.setText("I'd like to open " + prefill + " because ");
+                etInput.setText("I need " + prefill + " because ");
                 etInput.setSelection(etInput.getText().length());
                 etInput.requestFocus();
             }
         }
+    }
+
+    public void refreshModeBadgeAndPrompts() {
+        if (!isAdded() || getContext() == null || tvAiModeBadge == null) return;
+        String strictness = store.getStrictness();
+        String modeLabel = strictness.substring(0, 1).toUpperCase(Locale.US) + strictness.substring(1);
+        boolean hasGemini = !store.getGeminiApiKey().isEmpty();
+        tvAiModeBadge.setText((hasGemini ? "Gemini Live AI · " : "Offline gatekeeper · ")
+                + modeLabel + " (" + store.getMaxDailyPassesPerTarget() + "/day)");
+        populateQuickPrompts();
     }
 
     @Override
@@ -115,14 +126,15 @@ public class CompanionFragment extends Fragment {
     }
 
     private void populateQuickPrompts() {
+        if (quickPromptsRow == null || getContext() == null) return;
         quickPromptsRow.removeAllViews();
-        List<GuardedApp> guarded = store.getGuardedApps();
-        String sampleApp = guarded.isEmpty() ? "Instagram" : guarded.get(0).label;
+        List<AppGroup> groups = store.getAppGroups();
+        String sampleTarget = groups.isEmpty() ? "Social" : groups.get(0).name;
 
         String[] prompts = {
                 "Weekly recap",
-                "Need " + sampleApp + " urgently to reply",
-                "Bored studying, want to scroll " + sampleApp
+                "Bored studying, want to scroll " + sampleTarget,
+                "Need " + sampleTarget + " to send project PDF to classmate"
         };
 
         for (String p : prompts) {
@@ -181,16 +193,13 @@ public class CompanionFragment extends Fragment {
         LayoutInflater inflater = LayoutInflater.from(requireContext());
         if (ChatMessage.ROLE_USER.equals(m.role)) {
             View v = inflater.inflate(R.layout.item_chat_user, chatContainer, false);
-            TextView tv = v.findViewById(R.id.tvUserMessage);
-            tv.setText(m.text);
+            ((TextView) v.findViewById(R.id.tvUserMessage)).setText(m.text);
             addViewToThread(v, animate);
         } else {
             View v = inflater.inflate(R.layout.item_chat_bot, chatContainer, false);
-            TextView tv = v.findViewById(R.id.tvBotMessage);
-            tv.setText(m.text);
+            ((TextView) v.findViewById(R.id.tvBotMessage)).setText(m.text);
             addViewToThread(v, animate);
 
-            // Attach interactive action card when the AI holds, grants a pass, negotiates, or summarizes
             if (!ChatMessage.ACTION_NONE.equals(m.actionType)) {
                 View actionCard = buildActionCard(m);
                 if (actionCard != null) addViewToThread(actionCard, animate);
@@ -216,7 +225,7 @@ public class CompanionFragment extends Fragment {
             title.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
             card.addView(title);
 
-            if (m.targetPackage != null && !m.targetPackage.isEmpty()) {
+            if (m.targetPackage != null && !m.targetPackage.isEmpty() && !m.targetPackage.startsWith("group:")) {
                 TextView btnOpen = makeCardPillButton("Open " + m.targetAppName, true);
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -229,14 +238,22 @@ public class CompanionFragment extends Fragment {
                     }
                 });
                 card.addView(btnOpen);
+            } else if (m.targetPackage != null && m.targetPackage.startsWith("group:")) {
+                TextView note = new TextView(requireContext());
+                note.setText("All apps inside " + m.targetAppName + " are unlocked until the timer ends.");
+                note.setTextSize(12.5f);
+                note.setPadding(0, dp(4), 0, 0);
+                note.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_ink_secondary));
+                card.addView(note);
             }
             return card;
         }
 
+        // HOLD CARD — NO EASY "5m pass anyway" BYPASS BUTTON!
         if (ChatMessage.ACTION_HOLD.equals(m.actionType) || ChatMessage.ACTION_NEGOTIATE.equals(m.actionType)) {
             card.setBackgroundResource(R.drawable.bg_card_teal_soft);
             TextView title = new TextView(requireContext());
-            title.setText(ChatMessage.ACTION_HOLD.equals(m.actionType) ? "HELD BY AETHERIS" : "PAUSE & CHECK IN");
+            title.setText(ChatMessage.ACTION_HOLD.equals(m.actionType) ? "HELD BY AETHERIS" : "EXPLAIN SPECIFICALLY TO UNLOCK");
             title.setTextSize(11f);
             title.setLetterSpacing(0.05f);
             title.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_teal));
@@ -270,24 +287,6 @@ public class CompanionFragment extends Fragment {
                 renderAllMessages();
             });
             btnRow.addView(btnHold);
-
-            if (m.targetPackage != null && !m.targetPackage.isEmpty()) {
-                TextView btnShortPass = makeCardPillButton("5m pass anyway", false);
-                LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                slp.setMarginStart(dp(8));
-                btnShortPass.setLayoutParams(slp);
-                btnShortPass.setOnClickListener(v -> {
-                    store.grantPass(m.targetPackage, 5);
-                    m.actionResolved = true;
-                    m.resolvedLabel = "5-minute pass unlocked for " + m.targetAppName;
-                    store.saveChatMessages(messages);
-                    renderAllMessages();
-                    UsageTracker.launchApp(requireContext(), m.targetPackage);
-                });
-                btnRow.addView(btnShortPass);
-            }
-
             card.addView(btnRow);
             return card;
         }
@@ -336,7 +335,7 @@ public class CompanionFragment extends Fragment {
             v.setAlpha(0f);
             v.setTranslationY(dp(10));
             chatContainer.addView(v);
-            v.animate().alpha(1f).translationY(0f).setDuration(220)
+            v.animate().alpha(1f).translationY(0f).setDuration(200)
                     .setInterpolator(new DecelerateInterpolator()).start();
         } else {
             chatContainer.addView(v);

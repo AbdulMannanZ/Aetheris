@@ -17,7 +17,6 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.ImageButton;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -31,8 +30,9 @@ import androidx.core.content.ContextCompat;
 
 import com.aetheris.app.R;
 import com.aetheris.app.data.AetherisStore;
-import com.aetheris.app.model.GuardedApp;
+import com.aetheris.app.model.AppGroup;
 import com.aetheris.app.model.UserProfile;
+import com.aetheris.app.ui.main.GroupEditorDialog;
 import com.aetheris.app.ui.main.MainActivity;
 import com.aetheris.app.util.FormatUtil;
 import com.aetheris.app.util.PermissionHelper;
@@ -62,11 +62,8 @@ public class OnboardingActivity extends AppCompatActivity {
     private UserProfile profile;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> selectedGoals = new LinkedHashSet<>();
-    private final Set<String> selectedStarterPackages = new LinkedHashSet<>();
-    private List<UsageTracker.InstalledApp> starterCandidates = new ArrayList<>();
-    private int selectedMinutes = 270; // 4h 30m default
+    private int selectedMinutes = 270;
     private boolean screenTimeUnsure = false;
-    private int starterThresholdMins = 45;
     private int step = 1;
 
     private ScrollView scrollView;
@@ -77,6 +74,7 @@ public class OnboardingActivity extends AppCompatActivity {
     private ImageButton btnSendName;
     private MaterialButton btnAction;
     private TextView tvSecondaryAction;
+    private LinearLayout starterGroupsSummaryBox;
 
     private ActivityResultLauncher<String> notifLauncher;
 
@@ -91,6 +89,9 @@ public class OnboardingActivity extends AppCompatActivity {
             goToMain();
             return;
         }
+
+        // Pre-warm installed apps off the main thread for snappy group creation
+        UsageTracker.preloadAppsAsync(this);
 
         setContentView(R.layout.activity_onboarding);
 
@@ -135,7 +136,7 @@ public class OnboardingActivity extends AppCompatActivity {
             } else if (step == 3) {
                 submitScreenTime();
             } else if (step == 4) {
-                submitStarterApps();
+                submitGroupsStep();
             } else if (step == 5) {
                 requestNotificationsThenFinish();
             } else if (step == 6) {
@@ -145,7 +146,7 @@ public class OnboardingActivity extends AppCompatActivity {
 
         tvSecondaryAction.setOnClickListener(v -> {
             if (step == 4) {
-                addUserBubble("I'll pick apps later");
+                addUserBubble("I'll create groups later");
                 tvSecondaryAction.setVisibility(View.GONE);
                 btnAction.setVisibility(View.GONE);
                 goToStep5Notifications();
@@ -194,9 +195,7 @@ public class OnboardingActivity extends AppCompatActivity {
         ChipGroup chipGroup = new ChipGroup(this);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        int mStart = dp(36);
-        int mBottom = dp(14);
-        params.setMargins(mStart, dp(2), 0, mBottom);
+        params.setMargins(dp(36), dp(2), 0, dp(14));
         chipGroup.setLayoutParams(params);
         chipGroup.setChipSpacingHorizontal(dp(8));
         chipGroup.setChipSpacingVertical(dp(8));
@@ -236,16 +235,14 @@ public class OnboardingActivity extends AppCompatActivity {
 
     private void styleSelectablePill(TextView pill, boolean selected) {
         pill.setBackgroundResource(selected ? R.drawable.bg_chip_selected : R.drawable.bg_chip_unselected);
-        pill.setTextColor(ContextCompat.getColor(this,
-                selected ? R.color.white : R.color.aetheris_ink));
+        pill.setTextColor(ContextCompat.getColor(this, selected ? R.color.white : R.color.aetheris_ink));
     }
 
     private void submitGoals() {
         if (selectedGoals.isEmpty()) return;
         profile.goals = new ArrayList<>(selectedGoals);
         btnAction.setVisibility(View.GONE);
-        String summary = String.join(" · ", selectedGoals);
-        addUserBubble(summary);
+        addUserBubble(String.join(" · ", selectedGoals));
 
         step = 3;
         tvStepPill.setText("3 / 5");
@@ -269,7 +266,6 @@ public class OnboardingActivity extends AppCompatActivity {
         SeekBar seekBar = card.findViewById(R.id.seekScreenTime);
         TextView btnNotSure = card.findViewById(R.id.btnNotSure);
 
-        // range: 30m to 720m (12h) in 15m steps -> 46 steps
         selectedMinutes = 270;
         seekBar.setMax(46);
         seekBar.setProgress((selectedMinutes - 30) / 15);
@@ -285,12 +281,8 @@ public class OnboardingActivity extends AppCompatActivity {
                 btnNotSure.setBackgroundResource(R.drawable.bg_pill_neutral);
                 btnNotSure.setTextColor(ContextCompat.getColor(OnboardingActivity.this, R.color.aetheris_ink_secondary));
             }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar sb) {}
-
-            @Override
-            public void onStopTrackingTouch(SeekBar sb) {
+            @Override public void onStartTrackingTouch(SeekBar sb) {}
+            @Override public void onStopTrackingTouch(SeekBar sb) {
                 sb.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
             }
         });
@@ -320,153 +312,92 @@ public class OnboardingActivity extends AppCompatActivity {
         handler.postDelayed(() -> {
             String note = screenTimeUnsure
                     ? "No worries at all — once Usage Access is enabled, Aetheris tracks this gently for you."
-                    : "Got it. Setting clear thresholds can help you reclaim a meaningful slice of that every week.";
+                    : "Got it. Grouping apps under clear daily limits makes reclaiming time effortless.";
             addBotBubble(note);
             handler.postDelayed(() -> {
-                addBotBubble("Which apps would you like to guard first? Each gets a calm daily threshold — and you can ask me for a pass when it truly matters.");
-                addStarterAppsCard();
+                addBotBubble("Create your own app groups — like Social, Games, or Browsers — each with its own shared daily limit.");
+                addCreateGroupCard();
                 btnAction.setVisibility(View.VISIBLE);
                 btnAction.setText("Continue");
                 tvSecondaryAction.setVisibility(View.VISIBLE);
-                tvSecondaryAction.setText("I'll pick apps later");
-            }, 380);
+                tvSecondaryAction.setText("I'll create groups later");
+            }, 340);
         }, 300);
     }
 
-    private void addStarterAppsCard() {
-        List<UsageTracker.InstalledApp> all = UsageTracker.getLaunchableApps(this);
-        starterCandidates = new ArrayList<>();
-        for (UsageTracker.InstalledApp app : all) {
-            if (starterCandidates.size() >= 6) break;
-            starterCandidates.add(app);
-        }
-
+    private void addCreateGroupCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackgroundResource(R.drawable.bg_card);
-        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+        card.setPadding(dp(18), dp(16), dp(18), dp(16));
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         cardLp.setMargins(dp(36), dp(2), 0, dp(14));
         card.setLayoutParams(cardLp);
 
-        // Threshold preset row
-        TextView tvLimitLabel = new TextView(this);
-        tvLimitLabel.setText("DEFAULT DAILY THRESHOLD");
-        tvLimitLabel.setTextSize(11f);
-        tvLimitLabel.setLetterSpacing(0.04f);
-        tvLimitLabel.setTextColor(ContextCompat.getColor(this, R.color.aetheris_ink_tertiary));
-        card.addView(tvLimitLabel);
+        TextView label = new TextView(this);
+        label.setText("YOUR APP GROUPS");
+        label.setTextSize(11f);
+        label.setLetterSpacing(0.05f);
+        label.setTextColor(ContextCompat.getColor(this, R.color.aetheris_ink_tertiary));
+        card.addView(label);
 
-        LinearLayout limitRow = new LinearLayout(this);
-        limitRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams lrLp = new LinearLayout.LayoutParams(
+        starterGroupsSummaryBox = new LinearLayout(this);
+        starterGroupsSummaryBox.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lrLp.setMargins(0, dp(8), 0, dp(14));
-        limitRow.setLayoutParams(lrLp);
+        slp.setMargins(0, dp(10), 0, dp(12));
+        starterGroupsSummaryBox.setLayoutParams(slp);
+        card.addView(starterGroupsSummaryBox);
 
-        int[] presets = {30, 45, 60};
-        List<TextView> presetPills = new ArrayList<>();
-        for (int p : presets) {
-            TextView pill = new TextView(this);
-            pill.setText(p + " min");
-            pill.setTextSize(13f);
-            pill.setGravity(android.view.Gravity.CENTER);
-            pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-            pill.setPadding(dp(14), dp(7), dp(14), dp(7));
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            plp.setMargins(0, 0, p == 60 ? 0 : dp(8), 0);
-            pill.setLayoutParams(plp);
-            styleSelectablePill(pill, p == starterThresholdMins);
-            pill.setOnClickListener(v -> {
-                starterThresholdMins = p;
-                for (int i = 0; i < presetPills.size(); i++) {
-                    styleSelectablePill(presetPills.get(i), presets[i] == starterThresholdMins);
-                }
-            });
-            presetPills.add(pill);
-            limitRow.addView(pill);
-        }
-        card.addView(limitRow);
+        TextView btnNew = new TextView(this);
+        btnNew.setText("+ Create app group");
+        btnNew.setTextSize(14f);
+        btnNew.setGravity(android.view.Gravity.CENTER);
+        btnNew.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        btnNew.setBackgroundResource(R.drawable.bg_chip_selected);
+        btnNew.setTextColor(ContextCompat.getColor(this, R.color.white));
+        btnNew.setPadding(dp(16), dp(11), dp(16), dp(11));
+        btnNew.setOnClickListener(v ->
+                GroupEditorDialog.show(this, null, this::refreshStarterGroupsSummary));
+        card.addView(btnNew);
 
-        if (starterCandidates.isEmpty()) {
-            TextView empty = new TextView(this);
-            empty.setText("You can add any app from your phone anytime in the Apps tab.");
-            empty.setTextColor(ContextCompat.getColor(this, R.color.aetheris_ink_secondary));
-            empty.setTextSize(13f);
-            card.addView(empty);
-        } else {
-            for (int i = 0; i < starterCandidates.size(); i++) {
-                UsageTracker.InstalledApp app = starterCandidates.get(i);
-                LinearLayout row = new LinearLayout(this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                row.setPadding(dp(6), dp(8), dp(6), dp(8));
-
-                ImageView icon = new ImageView(this);
-                icon.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-                icon.setImageDrawable(UsageTracker.loadAppIcon(this, app.packageName));
-                row.addView(icon);
-
-                TextView label = new TextView(this);
-                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                llp.setMarginStart(dp(12));
-                label.setLayoutParams(llp);
-                label.setText(app.label);
-                label.setTextSize(14f);
-                label.setTextColor(ContextCompat.getColor(this, R.color.aetheris_ink));
-                row.addView(label);
-
-                TextView badge = new TextView(this);
-                badge.setTextSize(12f);
-                badge.setPadding(dp(12), dp(5), dp(12), dp(5));
-                badge.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                boolean isPopular = UsageTracker.isCommonDistraction(app.packageName) && selectedStarterPackages.size() < 2;
-                if (isPopular) selectedStarterPackages.add(app.packageName);
-                updateStarterBadge(badge, selectedStarterPackages.contains(app.packageName));
-                row.addView(badge);
-
-                row.setOnClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    if (selectedStarterPackages.contains(app.packageName)) {
-                        selectedStarterPackages.remove(app.packageName);
-                    } else {
-                        selectedStarterPackages.add(app.packageName);
-                    }
-                    updateStarterBadge(badge, selectedStarterPackages.contains(app.packageName));
-                });
-
-                card.addView(row);
-                if (i < starterCandidates.size() - 1) {
-                    View div = new View(this);
-                    div.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-                    div.setBackgroundColor(ContextCompat.getColor(this, R.color.aetheris_divider));
-                    card.addView(div);
-                }
-            }
-        }
-
+        refreshStarterGroupsSummary();
         appendAnimated(card);
     }
 
-    private void updateStarterBadge(TextView badge, boolean selected) {
-        badge.setText(selected ? "Guarded" : "Add");
-        badge.setBackgroundResource(selected ? R.drawable.bg_chip_selected : R.drawable.bg_pill_neutral);
-        badge.setTextColor(ContextCompat.getColor(this, selected ? R.color.white : R.color.aetheris_ink_secondary));
+    private void refreshStarterGroupsSummary() {
+        if (starterGroupsSummaryBox == null) return;
+        starterGroupsSummaryBox.removeAllViews();
+        List<AppGroup> groups = store.getAppGroups();
+        if (groups.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No groups yet. Name your first group, pick its apps, and set a daily limit.");
+            empty.setTextColor(ContextCompat.getColor(this, R.color.aetheris_ink_secondary));
+            empty.setTextSize(13f);
+            starterGroupsSummaryBox.addView(empty);
+            return;
+        }
+        for (AppGroup g : groups) {
+            TextView row = new TextView(this);
+            int c = g.packageNames == null ? 0 : g.packageNames.size();
+            row.setText("• " + g.name + "  (" + FormatUtil.formatMinutesCompact(g.thresholdMinutes)
+                    + "/day · " + c + (c == 1 ? " app)" : " apps)"));
+            row.setTextSize(13.5f);
+            row.setPadding(0, dp(4), 0, dp(4));
+            row.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            row.setTextColor(ContextCompat.getColor(this, R.color.aetheris_teal));
+            starterGroupsSummaryBox.addView(row);
+        }
+        scrollToBottom();
     }
 
-    private void submitStarterApps() {
-        List<GuardedApp> chosen = new ArrayList<>();
-        for (UsageTracker.InstalledApp app : starterCandidates) {
-            if (selectedStarterPackages.contains(app.packageName)) {
-                chosen.add(new GuardedApp(app.packageName, app.label, starterThresholdMins, true));
-            }
-        }
-        if (!chosen.isEmpty()) {
-            store.saveGuardedApps(chosen);
-            addUserBubble("Guard " + chosen.size() + (chosen.size() == 1 ? " app" : " apps") + " (" + starterThresholdMins + "m limit)");
+    private void submitGroupsStep() {
+        List<AppGroup> groups = store.getAppGroups();
+        if (groups.isEmpty()) {
+            addUserBubble("I'll create groups later");
         } else {
-            addUserBubble("I'll add apps later");
+            addUserBubble("Created " + groups.size() + (groups.size() == 1 ? " group" : " groups"));
         }
         btnAction.setVisibility(View.GONE);
         tvSecondaryAction.setVisibility(View.GONE);
@@ -531,15 +462,13 @@ public class OnboardingActivity extends AppCompatActivity {
 
     private void addBotBubble(String text) {
         View v = LayoutInflater.from(this).inflate(R.layout.item_chat_bot, chatContainer, false);
-        TextView tv = v.findViewById(R.id.tvBotMessage);
-        tv.setText(text);
+        ((TextView) v.findViewById(R.id.tvBotMessage)).setText(text);
         appendAnimated(v);
     }
 
     private void addUserBubble(String text) {
         View v = LayoutInflater.from(this).inflate(R.layout.item_chat_user, chatContainer, false);
-        TextView tv = v.findViewById(R.id.tvUserMessage);
-        tv.setText(text);
+        ((TextView) v.findViewById(R.id.tvUserMessage)).setText(text);
         appendAnimated(v);
     }
 
@@ -547,12 +476,8 @@ public class OnboardingActivity extends AppCompatActivity {
         v.setAlpha(0f);
         v.setTranslationY(dp(12));
         chatContainer.addView(v);
-        v.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(260)
-                .setInterpolator(new DecelerateInterpolator())
-                .start();
+        v.animate().alpha(1f).translationY(0f).setDuration(240)
+                .setInterpolator(new DecelerateInterpolator()).start();
         scrollToBottom();
     }
 

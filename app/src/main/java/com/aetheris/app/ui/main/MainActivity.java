@@ -10,9 +10,15 @@ import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
+import androidx.fragment.app.FragmentTransaction;
 
 import com.aetheris.app.R;
+import com.aetheris.app.util.UsageTracker;
 
+/**
+ * Main shell with INSTANT zero-lag tab switching using cached show/hide fragments
+ * and background pre-loaded installed app list.
+ */
 public class MainActivity extends AppCompatActivity {
     public static final String EXTRA_TAB = "extra_tab";
     public static final String EXTRA_PREFILL_APP = "extra_prefill_app";
@@ -24,6 +30,7 @@ public class MainActivity extends AppCompatActivity {
 
     private int activeTab = -1;
     private String pendingCompanionPrefill = null;
+    private final Fragment[] fragments = new Fragment[4];
 
     private FrameLayout[] pills;
     private ImageView[] icons;
@@ -33,6 +40,9 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+
+        // Pre-warm installed apps & icons off the main thread immediately!
+        UsageTracker.preloadAppsAsync(this);
 
         pills = new FrameLayout[]{
                 findViewById(R.id.navPillToday),
@@ -53,24 +63,36 @@ public class MainActivity extends AppCompatActivity {
                 findViewById(R.id.navLabelApps)
         };
 
-        findViewById(R.id.navToday).setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            selectTab(TAB_TODAY);
-        });
-        findViewById(R.id.navFocus).setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            selectTab(TAB_FOCUS);
-        });
-        findViewById(R.id.navCompanion).setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            selectTab(TAB_COMPANION);
-        });
-        findViewById(R.id.navApps).setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-            selectTab(TAB_APPS);
-        });
+        // Keep all 4 fragments cached & attached via show/hide for instant 0ms switching
+        if (savedInstanceState == null) {
+            fragments[TAB_TODAY] = new TodayFragment();
+            fragments[TAB_FOCUS] = new FocusFragment();
+            fragments[TAB_COMPANION] = new CompanionFragment();
+            fragments[TAB_APPS] = new AppsFragment();
+
+            getSupportFragmentManager().beginTransaction()
+                    .add(R.id.fragmentContainer, fragments[TAB_TODAY], "tab0")
+                    .add(R.id.fragmentContainer, fragments[TAB_FOCUS], "tab1").hide(fragments[TAB_FOCUS])
+                    .add(R.id.fragmentContainer, fragments[TAB_COMPANION], "tab2").hide(fragments[TAB_COMPANION])
+                    .add(R.id.fragmentContainer, fragments[TAB_APPS], "tab3").hide(fragments[TAB_APPS])
+                    .commitNow();
+        } else {
+            for (int i = 0; i < 4; i++) {
+                fragments[i] = getSupportFragmentManager().findFragmentByTag("tab" + i);
+            }
+        }
+
+        findViewById(R.id.navToday).setOnClickListener(v -> onTabClick(v, TAB_TODAY));
+        findViewById(R.id.navFocus).setOnClickListener(v -> onTabClick(v, TAB_FOCUS));
+        findViewById(R.id.navCompanion).setOnClickListener(v -> onTabClick(v, TAB_COMPANION));
+        findViewById(R.id.navApps).setOnClickListener(v -> onTabClick(v, TAB_APPS));
 
         handleIntentExtras(getIntent());
+    }
+
+    private void onTabClick(android.view.View v, int tab) {
+        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        selectTab(tab);
     }
 
     @Override
@@ -96,45 +118,49 @@ public class MainActivity extends AppCompatActivity {
         return p;
     }
 
-    public void openCompanionForApp(String appLabel) {
-        pendingCompanionPrefill = appLabel;
+    public void openCompanionForApp(String label) {
+        pendingCompanionPrefill = label;
         selectTab(TAB_COMPANION);
+        if (fragments[TAB_COMPANION] instanceof CompanionFragment) {
+            ((CompanionFragment) fragments[TAB_COMPANION]).applyPendingPrefill();
+        }
     }
 
     public void selectTab(int tab) {
-        if (tab == activeTab && pendingCompanionPrefill == null) return;
+        if (tab < 0 || tab >= 4) tab = TAB_TODAY;
+        FragmentTransaction tx = getSupportFragmentManager().beginTransaction();
+        for (int i = 0; i < 4; i++) {
+            if (fragments[i] == null) continue;
+            if (i == tab) {
+                tx.show(fragments[i]);
+            } else {
+                tx.hide(fragments[i]);
+            }
+        }
+        tx.commitNowAllowingStateLoss();
         activeTab = tab;
 
-        Fragment target;
-        switch (tab) {
-            case TAB_FOCUS:
-                target = new FocusFragment();
-                break;
-            case TAB_COMPANION:
-                target = new CompanionFragment();
-                break;
-            case TAB_APPS:
-                target = new AppsFragment();
-                break;
-            case TAB_TODAY:
-            default:
-                target = new TodayFragment();
-                break;
+        // Refresh dynamic tab state immediately when revealed
+        if (tab == TAB_TODAY && fragments[TAB_TODAY] instanceof TodayFragment) {
+            ((TodayFragment) fragments[TAB_TODAY]).refreshIfVisible();
+        } else if (tab == TAB_COMPANION && fragments[TAB_COMPANION] instanceof CompanionFragment) {
+            ((CompanionFragment) fragments[TAB_COMPANION]).refreshModeBadgeAndPrompts();
+        } else if (tab == TAB_APPS && fragments[TAB_APPS] instanceof AppsFragment) {
+            ((AppsFragment) fragments[TAB_APPS]).refreshGroupsUi();
         }
 
-        getSupportFragmentManager()
-                .beginTransaction()
-                .setCustomAnimations(android.R.anim.fade_in, android.R.anim.fade_out)
-                .replace(R.id.fragmentContainer, target)
-                .commitAllowingStateLoss();
-
-        int teal = ContextCompat.getColor(this, R.color.aetheris_teal);
+        int primary = ContextCompat.getColor(this, R.color.aetheris_teal);
         int muted = ContextCompat.getColor(this, R.color.aetheris_ink_tertiary);
         for (int i = 0; i < 4; i++) {
             boolean selected = (i == tab);
             pills[i].setBackgroundResource(selected ? R.drawable.bg_pill_teal_soft : R.color.transparent);
-            icons[i].setColorFilter(selected ? teal : muted);
-            labels[i].setTextColor(selected ? teal : muted);
+            icons[i].setColorFilter(selected ? primary : muted);
+            labels[i].setTextColor(selected ? primary : muted);
+            if (selected) {
+                pills[i].setScaleX(0.9f);
+                pills[i].setScaleY(0.9f);
+                pills[i].animate().scaleX(1f).scaleY(1f).setDuration(120).start();
+            }
         }
     }
 }

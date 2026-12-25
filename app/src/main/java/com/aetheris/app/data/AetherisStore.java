@@ -3,6 +3,7 @@ package com.aetheris.app.data;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.aetheris.app.model.AppGroup;
 import com.aetheris.app.model.ChatMessage;
 import com.aetheris.app.model.DayStats;
 import com.aetheris.app.model.GuardedApp;
@@ -27,6 +28,7 @@ public class AetherisStore {
     private static final String PREFS_NAME = "aetheris_prefs_v1";
     private static final String KEY_PROFILE = "profile";
     private static final String KEY_GUARDED = "guarded_apps";
+    private static final String KEY_GROUPS = "app_groups_v2";
     private static final String KEY_STATS = "day_stats";
     private static final String KEY_PASSES = "active_passes";
     private static final String KEY_CHAT = "chat_messages";
@@ -39,10 +41,18 @@ public class AetherisStore {
     private static final String KEY_SHORT_BREAK = "pomodoro_short_break";
     private static final String KEY_LONG_BREAK = "pomodoro_long_break";
     private static final String KEY_FOCUS_ACTIVE = "focus_session_active";
-    private static final String KEY_FOCUS_PHASE = "focus_phase"; // focus, short, long
+    private static final String KEY_FOCUS_PHASE = "focus_phase";
     private static final String KEY_FOCUS_END_MS = "focus_end_ms";
     private static final String KEY_FOCUS_INTENTION = "focus_intention";
     private static final String KEY_MILESTONE_LAST = "milestone_last_shown";
+    private static final String KEY_PASS_HISTORY = "pass_history_v2";
+
+    public static class PassHistoryRecord {
+        public String dateKey = "";
+        public int countToday = 0;
+        public long lastGrantedAtMs = 0L;
+        public String lastReasonNormalized = "";
+    }
 
     private static AetherisStore instance;
     private final SharedPreferences prefs;
@@ -51,6 +61,7 @@ public class AetherisStore {
 
     private AetherisStore(Context context) {
         this.prefs = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        migrateLegacyGuardedAppsIfNeeded();
     }
 
     public static synchronized void init(Context context) {
@@ -64,6 +75,24 @@ public class AetherisStore {
             instance = new AetherisStore(context);
         }
         return instance;
+    }
+
+    /** Seamlessly migrates v1.0 individual guarded apps into a single starter AppGroup. */
+    private void migrateLegacyGuardedAppsIfNeeded() {
+        if (prefs.contains(KEY_GROUPS)) return;
+        List<GuardedApp> legacy = getLegacyGuardedApps();
+        if (legacy.isEmpty()) return;
+        int avgLimit = 45;
+        if (!legacy.isEmpty()) {
+            avgLimit = Math.max(15, legacy.get(0).thresholdMinutes);
+        }
+        AppGroup migrated = new AppGroup("Daily Guarded", avgLimit);
+        for (GuardedApp a : legacy) {
+            migrated.addApp(a.packageName, a.label);
+        }
+        List<AppGroup> groups = new ArrayList<>();
+        groups.add(migrated);
+        saveAppGroups(groups);
     }
 
     // --- Profile ---
@@ -82,8 +111,71 @@ public class AetherisStore {
         prefs.edit().putString(KEY_PROFILE, gson.toJson(profile)).apply();
     }
 
-    // --- Guarded Apps ---
-    public List<GuardedApp> getGuardedApps() {
+    // --- Custom App Groups ---
+    public List<AppGroup> getAppGroups() {
+        String raw = prefs.getString(KEY_GROUPS, null);
+        if (raw == null) return new ArrayList<>();
+        try {
+            Type type = new TypeToken<List<AppGroup>>() {}.getType();
+            List<AppGroup> list = gson.fromJson(raw, type);
+            return list != null ? list : new ArrayList<>();
+        } catch (Exception e) {
+            return new ArrayList<>();
+        }
+    }
+
+    public void saveAppGroups(List<AppGroup> groups) {
+        prefs.edit().putString(KEY_GROUPS, gson.toJson(groups)).apply();
+    }
+
+    public void upsertAppGroup(AppGroup group) {
+        List<AppGroup> groups = getAppGroups();
+        boolean replaced = false;
+        for (int i = 0; i < groups.size(); i++) {
+            if (groups.get(i).id.equals(group.id)) {
+                groups.set(i, group);
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) groups.add(group);
+        saveAppGroups(groups);
+    }
+
+    public void deleteAppGroup(String groupId) {
+        List<AppGroup> groups = getAppGroups();
+        groups.removeIf(g -> g.id.equals(groupId));
+        saveAppGroups(groups);
+    }
+
+    public AppGroup getGroupById(String groupId) {
+        if (groupId == null) return null;
+        for (AppGroup g : getAppGroups()) {
+            if (groupId.equals(g.id)) return g;
+        }
+        return null;
+    }
+
+    public AppGroup findGroupForPackage(String packageName) {
+        if (packageName == null) return null;
+        for (AppGroup g : getAppGroups()) {
+            if (g.enabled && g.containsPackage(packageName)) return g;
+        }
+        return null;
+    }
+
+    public List<GuardedApp> getFlattenedGuardedApps() {
+        List<GuardedApp> out = new ArrayList<>();
+        for (AppGroup g : getAppGroups()) {
+            if (!g.enabled || g.packageNames == null) continue;
+            for (String pkg : g.packageNames) {
+                out.add(new GuardedApp(pkg, g.getLabelFor(pkg), g.thresholdMinutes, true));
+            }
+        }
+        return out;
+    }
+
+    private List<GuardedApp> getLegacyGuardedApps() {
         String raw = prefs.getString(KEY_GUARDED, null);
         if (raw == null) return new ArrayList<>();
         try {
@@ -95,39 +187,7 @@ public class AetherisStore {
         }
     }
 
-    public void saveGuardedApps(List<GuardedApp> apps) {
-        prefs.edit().putString(KEY_GUARDED, gson.toJson(apps)).apply();
-    }
-
-    public GuardedApp getGuardedApp(String packageName) {
-        if (packageName == null) return null;
-        for (GuardedApp app : getGuardedApps()) {
-            if (packageName.equals(app.packageName)) return app;
-        }
-        return null;
-    }
-
-    public void upsertGuardedApp(GuardedApp target) {
-        List<GuardedApp> list = getGuardedApps();
-        boolean updated = false;
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i).packageName.equals(target.packageName)) {
-                list.set(i, target);
-                updated = true;
-                break;
-            }
-        }
-        if (!updated) list.add(target);
-        saveGuardedApps(list);
-    }
-
-    public void removeGuardedApp(String packageName) {
-        List<GuardedApp> list = getGuardedApps();
-        list.removeIf(a -> a.packageName.equals(packageName));
-        saveGuardedApps(list);
-    }
-
-    // --- Active Passes ---
+    // --- Active Passes (supports both individual package AND group passes via "group:<id>") ---
     public Map<String, Long> getActivePasses() {
         String raw = prefs.getString(KEY_PASSES, null);
         Map<String, Long> result = new HashMap<>();
@@ -148,27 +208,40 @@ public class AetherisStore {
         return result;
     }
 
-    public long getActivePassExpiry(String packageName) {
-        Long expiry = getActivePasses().get(packageName);
+    public long getActivePassExpiry(String key) {
+        Long expiry = getActivePasses().get(key);
         return expiry != null ? expiry : 0L;
     }
 
-    public boolean hasActivePass(String packageName) {
-        return getActivePassExpiry(packageName) > System.currentTimeMillis();
+    public boolean hasActivePassForPackage(String packageName) {
+        long now = System.currentTimeMillis();
+        Map<String, Long> passes = getActivePasses();
+        Long pkgExpiry = passes.get(packageName);
+        if (pkgExpiry != null && pkgExpiry > now) return true;
+        AppGroup group = findGroupForPackage(packageName);
+        if (group != null) {
+            Long gExpiry = passes.get("group:" + group.id);
+            return gExpiry != null && gExpiry > now;
+        }
+        return false;
     }
 
-    public long grantPass(String packageName, int minutes) {
+    public long getPassExpiryForGroup(String groupId) {
+        return getActivePassExpiry("group:" + groupId);
+    }
+
+    public long grantPass(String key, int minutes) {
         Map<String, Long> passes = getActivePasses();
         long expiry = System.currentTimeMillis() + (minutes * 60_000L);
-        passes.put(packageName, expiry);
+        passes.put(key, expiry);
         prefs.edit().putString(KEY_PASSES, gson.toJson(passes)).apply();
         recordPass(minutes);
         return expiry;
     }
 
-    public void revokePass(String packageName) {
+    public void revokePass(String key) {
         Map<String, Long> passes = getActivePasses();
-        passes.remove(packageName);
+        passes.remove(key);
         prefs.edit().putString(KEY_PASSES, gson.toJson(passes)).apply();
     }
 
@@ -181,6 +254,17 @@ public class AetherisStore {
             }
         }
         return best;
+    }
+
+    public String getFriendlyPassName(String passKey) {
+        if (passKey == null) return "App";
+        if (passKey.startsWith("group:")) {
+            AppGroup g = getGroupById(passKey.substring(6));
+            return g != null ? g.name : "Group";
+        }
+        AppGroup g = findGroupForPackage(passKey);
+        if (g != null) return g.getLabelFor(passKey);
+        return passKey;
     }
 
     // --- Stats & Streaks ---
@@ -224,27 +308,27 @@ public class AetherisStore {
         return week;
     }
 
-    public void recordHold(String packageName, int estimatedReclaimedMins) {
+    public void recordHold(String targetKey, int estimatedReclaimedMins) {
         Map<String, DayStats> all = getAllStats();
         String key = todayKey();
         DayStats today = all.containsKey(key) ? all.get(key) : new DayStats(key);
         today.holdsKept += 1;
         today.reclaimedMinutes += Math.max(5, estimatedReclaimedMins);
-        if (packageName != null && !packageName.isEmpty()) {
-            Integer prev = today.appIntercepts.get(packageName);
-            today.appIntercepts.put(packageName, prev == null ? 1 : prev + 1);
+        if (targetKey != null && !targetKey.isEmpty()) {
+            Integer prev = today.appIntercepts.get(targetKey);
+            today.appIntercepts.put(targetKey, prev == null ? 1 : prev + 1);
         }
         all.put(key, today);
         saveAllStats(all);
     }
 
-    public void recordIntercept(String packageName) {
+    public void recordIntercept(String targetKey) {
         Map<String, DayStats> all = getAllStats();
         String key = todayKey();
         DayStats today = all.containsKey(key) ? all.get(key) : new DayStats(key);
-        if (packageName != null && !packageName.isEmpty()) {
-            Integer prev = today.appIntercepts.get(packageName);
-            today.appIntercepts.put(packageName, prev == null ? 1 : prev + 1);
+        if (targetKey != null && !targetKey.isEmpty()) {
+            Integer prev = today.appIntercepts.get(targetKey);
+            today.appIntercepts.put(targetKey, prev == null ? 1 : prev + 1);
         }
         all.put(key, today);
         saveAllStats(all);
@@ -359,10 +443,6 @@ public class AetherisStore {
         return prefs.getString(KEY_GEMINI_MODEL, "gemini-2.5-flash");
     }
 
-    public void setGeminiModel(String model) {
-        prefs.edit().putString(KEY_GEMINI_MODEL, (model == null || model.trim().isEmpty()) ? "gemini-2.5-flash" : model.trim()).apply();
-    }
-
     // --- Pomodoro Config & Runtime State ---
     public int getFocusDurationMins() {
         return prefs.getInt(KEY_FOCUS_MINS, 25);
@@ -427,5 +507,61 @@ public class AetherisStore {
 
     public void setLastMilestoneShown(int val) {
         prefs.edit().putInt(KEY_MILESTONE_LAST, val).apply();
+    }
+
+    // --- Anti-Bypass Pass History (per target key, daily reset) ---
+    private Map<String, PassHistoryRecord> getPassHistoryMap() {
+        String raw = prefs.getString(KEY_PASS_HISTORY, null);
+        if (raw == null) return new HashMap<>();
+        try {
+            Type type = new TypeToken<Map<String, PassHistoryRecord>>() {}.getType();
+            Map<String, PassHistoryRecord> loaded = gson.fromJson(raw, type);
+            return loaded != null ? loaded : new HashMap<>();
+        } catch (Exception e) {
+            return new HashMap<>();
+        }
+    }
+
+    public PassHistoryRecord getPassHistory(String targetKey) {
+        if (targetKey == null) targetKey = "";
+        PassHistoryRecord r = getPassHistoryMap().get(targetKey);
+        String today = todayKey();
+        if (r == null || !today.equals(r.dateKey)) {
+            PassHistoryRecord fresh = new PassHistoryRecord();
+            fresh.dateKey = today;
+            return fresh;
+        }
+        return r;
+    }
+
+    public void recordPassJustification(String targetKey, String reasonText) {
+        if (targetKey == null) targetKey = "";
+        Map<String, PassHistoryRecord> map = getPassHistoryMap();
+        PassHistoryRecord r = getPassHistory(targetKey);
+        r.dateKey = todayKey();
+        r.countToday += 1;
+        r.lastGrantedAtMs = System.currentTimeMillis();
+        r.lastReasonNormalized = normalizeReason(reasonText);
+        map.put(targetKey, r);
+        prefs.edit().putString(KEY_PASS_HISTORY, gson.toJson(map)).apply();
+    }
+
+    public int getPassCooldownMinutes() {
+        String s = getStrictness();
+        if (STRICTNESS_FIRM.equals(s)) return 45;
+        if (STRICTNESS_GENTLE.equals(s)) return 10;
+        return 20; // Balanced
+    }
+
+    public int getMaxDailyPassesPerTarget() {
+        String s = getStrictness();
+        if (STRICTNESS_FIRM.equals(s)) return 1;
+        if (STRICTNESS_GENTLE.equals(s)) return 3;
+        return 2; // Balanced
+    }
+
+    public static String normalizeReason(String text) {
+        if (text == null) return "";
+        return text.toLowerCase(Locale.US).replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
     }
 }

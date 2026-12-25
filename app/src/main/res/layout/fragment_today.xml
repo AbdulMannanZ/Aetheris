@@ -417,7 +417,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:fontFamily="sans-serif-medium"
-                android:text="Guarded apps"
+                android:text="App groups"
                 android:textColor="@color/aetheris_ink"
                 android:textSize="16sp" />
 
@@ -427,7 +427,7 @@
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
                 android:padding="4dp"
-                android:text="+ Manage"
+                android:text="+ New group"
                 android:textColor="@color/aetheris_teal"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -453,7 +453,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:text="No apps guarded yet"
+                android:text="No app groups yet"
                 android:textColor="@color/aetheris_ink"
                 android:textSize="15sp" />
 
@@ -462,7 +462,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:gravity="center"
-                android:text="Choose apps like YouTube, Instagram, or Chrome and give each a calm daily threshold."
+                android:text="Create groups like Social, Games, or Browsers and set one shared daily limit for each."
                 android:textColor="@color/aetheris_ink_secondary"
                 android:textSize="13sp" />
 
@@ -474,7 +474,7 @@
                 android:layout_marginTop="16dp"
                 android:paddingStart="24dp"
                 android:paddingEnd="24dp"
-                android:text="Choose apps" />
+                android:text="Create first group" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>
