@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aetheris</string>
+    <string name="accessibility_service_description">Detects when you open a guarded app so Aetheris can gently pause it after your daily threshold or during a focus session.</string>
+
+    <string name="tab_today">Today</string>
+    <string name="tab_focus">Focus</string>
+    <string name="tab_companion">Ask AI</string>
+    <string name="tab_apps">Apps</string>
+
+    <string name="channel_focus_name">Focus Sessions</string>
+    <string name="channel_focus_desc">Ongoing Pomodoro timer and break alerts</string>
+    <string name="channel_recap_name">Weekly Recap</string>
+    <string name="channel_recap_desc">Summary of your passes, holds, and reclaimed time</string>
+    <string name="channel_milestone_name">Reminders &amp; Milestones</string>
+    <string name="channel_milestone_desc">Gentle check-ins and focus milestones</string>
+</resources>

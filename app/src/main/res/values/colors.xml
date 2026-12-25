@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core 3-Color Warm Minimalist Palette -->
+    <!-- 1. Primary: Deep Pine Teal -->
+    <color name="aetheris_teal">#1B4D4E</color>
+    <color name="aetheris_teal_dark">#133839</color>
+    <color name="aetheris_teal_muted">#497273</color>
+    <color name="aetheris_teal_soft">#E6F0EF</color>
+    <color name="aetheris_teal_tint">#D4E5E3</color>
+
+    <!-- 2. Neutral Canvas: Warm Alabaster Cream -->
+    <color name="aetheris_cream">#F7F5F0</color>
+    <color name="aetheris_surface">#FFFFFF</color>
+    <color name="aetheris_surface_alt">#F0EDE6</color>
+    <color name="aetheris_divider">#E6E2DA</color>
+    <color name="aetheris_ink">#1C2424</color>
+    <color name="aetheris_ink_secondary">#5E6B69</color>
+    <color name="aetheris_ink_tertiary">#8C9794</color>
+
+    <!-- 3. Accent: Warm Terracotta Coral -->
+    <color name="aetheris_coral">#D96B4F</color>
+    <color name="aetheris_coral_dark">#BD563C</color>
+    <color name="aetheris_coral_soft">#FBEAE5</color>
+
+    <!-- Soft Derived Highlight -->
+    <color name="aetheris_sand">#C99A4E</color>
+    <color name="aetheris_sand_soft">#F6EFE2</color>
+
+    <color name="white">#FFFFFF</color>
+    <color name="transparent">#00000000</color>
+</resources>
