@@ -397,7 +397,7 @@ public class AetherisAiEngine {
                     + "1. Understand the full conversation naturally. Answer general questions cleanly and helpfully too.\n"
                     + "2. If they want to open a guarded app/group because they are bored, resting, doomscrolling, or procrastinating -> decision='hold'. Give warm, honest pushback + a specific offline break idea.\n"
                     + "3. If they just say 'urgent' or 'important' with NO real details, or repeat an old excuse -> decision='negotiate' or 'hold'. Ask one sharp follow-up question.\n"
-                    + "4. Only grant decision='pass' (minutes 5-15) when they give a genuine, concrete, specific task AND haven't exceeded their daily cap or cooldown.\n"
+                    + "4. Only grant decision='pass' (minutes 5-30; honor the user's exact requested duration when justified, capped at 30) when they give a genuine, concrete, specific task AND haven't exceeded their daily cap or cooldown. Always map an app name (like WhatsApp) to the group it belongs to.\n"
                     + "Return ONLY a valid JSON object matching:\n"
                     + "{\"decision\":\"hold|pass|negotiate|none\",\"targetName\":\"\",\"minutes\":0,\"offlineSuggestion\":\"\",\"reply\":\"Your natural clear reply in 1-3 short sentences\"}";
 
@@ -442,7 +442,33 @@ public class AetherisAiEngine {
             JsonObject genCfg = new JsonObject();
             genCfg.addProperty("responseMimeType", "application/json");
             genCfg.addProperty("temperature", 0.7);
-            genCfg.addProperty("maxOutputTokens", 350);
+            genCfg.addProperty("maxOutputTokens", 2048);
+
+            // Structured schema guarantees complete valid JSON fields on Gemini 2.5 / 3.x models
+            JsonObject schema = new JsonObject();
+            schema.addProperty("type", "OBJECT");
+            JsonObject props = new JsonObject();
+            JsonObject pDec = new JsonObject();
+            pDec.addProperty("type", "STRING");
+            props.add("decision", pDec);
+            JsonObject pTarget = new JsonObject();
+            pTarget.addProperty("type", "STRING");
+            props.add("targetName", pTarget);
+            JsonObject pMins = new JsonObject();
+            pMins.addProperty("type", "INTEGER");
+            props.add("minutes", pMins);
+            JsonObject pOff = new JsonObject();
+            pOff.addProperty("type", "STRING");
+            props.add("offlineSuggestion", pOff);
+            JsonObject pReply = new JsonObject();
+            pReply.addProperty("type", "STRING");
+            props.add("reply", pReply);
+            schema.add("properties", props);
+            JsonArray reqFields = new JsonArray();
+            reqFields.add("decision");
+            reqFields.add("reply");
+            schema.add("required", reqFields);
+            genCfg.add("responseSchema", schema);
             payload.add("generationConfig", genCfg);
 
             String url = "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -467,14 +493,20 @@ public class AetherisAiEngine {
                 String cleaned = stripCodeFences(rawText.trim());
                 JsonObject parsed = tryParseJsonObject(cleaned);
 
-                // Even if Gemini replied in plain readable text instead of JSON, show it cleanly!
+                // NEVER leak raw/truncated JSON into the chat bubble!
                 if (parsed == null) {
+                    if (cleaned.startsWith("{") || cleaned.contains("\"decision\"") || cleaned.contains("\"reply\"")) {
+                        return new GeminiResult(null, "Truncated JSON from " + model + " (retrying/falling back cleanly).");
+                    }
                     return new GeminiResult(ChatMessage.bot(cleaned), null);
                 }
 
                 String replyText = parsed.has("reply") && !parsed.get("reply").isJsonNull()
                         ? parsed.get("reply").getAsString().trim() : "";
                 if (replyText.isEmpty()) {
+                    if (cleaned.startsWith("{") || cleaned.contains("\"decision\"")) {
+                        return new GeminiResult(null, "Incomplete reply from " + model);
+                    }
                     return new GeminiResult(ChatMessage.bot(cleaned), null);
                 }
 
@@ -527,7 +559,9 @@ public class AetherisAiEngine {
                         return new GeminiResult(msg, null);
                     }
 
-                    int safeMins = Math.max(5, Math.min(15, mins > 0 ? mins : 10));
+                    int requested = extractRequestedMinutes(userText.toLowerCase(Locale.US));
+                    int chosen = requested > 0 ? requested : (mins > 0 ? mins : 10);
+                    int safeMins = Math.max(5, Math.min(30, chosen));
                     long expiry = store.grantPass(pkg, safeMins);
                     store.recordPassJustification(pkg, userText);
                     msg.actionType = ChatMessage.ACTION_PASS;
