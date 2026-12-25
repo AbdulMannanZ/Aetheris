@@ -37,6 +37,8 @@ public class AetherisStore {
     private static final String KEY_STRICTNESS = "strictness_level";
     private static final String KEY_GEMINI_KEY = "gemini_api_key";
     private static final String KEY_GEMINI_MODEL = "gemini_model";
+    private static final String KEY_GEMINI_VERIFIED = "gemini_verified";
+    private static final String KEY_GEMINI_LAST_ERROR = "gemini_last_error";
     private static final String KEY_FOCUS_MINS = "pomodoro_focus_mins";
     private static final String KEY_SHORT_BREAK = "pomodoro_short_break";
     private static final String KEY_LONG_BREAK = "pomodoro_long_break";
@@ -441,6 +443,26 @@ public class AetherisStore {
 
     public String getGeminiModel() {
         return prefs.getString(KEY_GEMINI_MODEL, "gemini-2.5-flash");
+    }
+
+    public void setGeminiModel(String model) {
+        prefs.edit().putString(KEY_GEMINI_MODEL, (model == null || model.trim().isEmpty()) ? "gemini-2.5-flash" : model.trim()).apply();
+    }
+
+    public boolean isGeminiVerified() {
+        return prefs.getBoolean(KEY_GEMINI_VERIFIED, false);
+    }
+
+    public void setGeminiVerified(boolean verified) {
+        prefs.edit().putBoolean(KEY_GEMINI_VERIFIED, verified).apply();
+    }
+
+    public String getGeminiLastError() {
+        return prefs.getString(KEY_GEMINI_LAST_ERROR, "");
+    }
+
+    public void setGeminiLastError(String error) {
+        prefs.edit().putString(KEY_GEMINI_LAST_ERROR, error == null ? "" : error).apply();
     }
 
     // --- Pomodoro Config & Runtime State ---

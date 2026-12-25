@@ -12,10 +12,12 @@ import com.aetheris.app.model.GuardedApp;
 import com.aetheris.app.util.FormatUtil;
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashMap;
@@ -38,19 +40,34 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 /**
- * Hybrid AI Companion & Strict Gatekeeper (v1.1).
- * - Anti-bypass enforcement: cooldown timers, daily pass caps per strictness mode,
- *   anti-copy-paste / repeated-reason detection, and genuine specificity checks.
- * - Zero fake loopholes: holds never offer an easy bypass button.
- * - Rich, non-repeating offline engine + optional Gemini API upgrade.
+ * Hybrid AI Companion & Strict Gatekeeper (v1.2).
+ * Fixes:
+ * - Auto-discovers a working Gemini Flash model straight from Google's /v1beta/models list
+ *   so stale/deprecated model names never silently break.
+ * - Sends real multi-turn conversation history so Gemini remembers prior turns.
+ * - Safely skips "thought" parts and strips markdown code fences before parsing JSON.
+ * - Never fails silently: surfaces exact HTTP/network errors in UI status & inline notices.
+ * - Hard-enforces local daily pass caps & cooldowns even on live Gemini approvals.
  */
 public class AetherisAiEngine {
     public interface Callback {
-        void onReply(ChatMessage reply);
+        void onReply(ChatMessage reply, boolean usedLiveGemini, String liveError);
+    }
+
+    public interface VerifyCallback {
+        void onResult(boolean ok, String modelName, String message);
     }
 
     private static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
     private static final Pattern MINUTES_PATTERN = Pattern.compile("(\\d{1,3})\\s*(m|min|mins|minute|minutes)\\b");
+
+    private static final String[] PREFERRED_MODEL_FALLBACKS = {
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-flash-latest",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash-lite"
+    };
 
     private static final Set<String> STOP_WORDS = new HashSet<>(Arrays.asList(
             "the", "and", "for", "with", "need", "open", "app", "please", "urgent", "urgently",
@@ -59,113 +76,15 @@ public class AetherisAiEngine {
     ));
 
     private static final String[] OFFLINE_BREAK_IDEAS = {
-            "Step to a window and watch the sky or clouds for two quiet minutes.",
+            "Step to a window and look at the sky or clouds for two quiet minutes.",
             "Walk to the kitchen and drink a tall glass of cold water — leave the phone behind.",
-            "Roll your shoulders back, drop your jaw, and take five slow 4-second breaths.",
+            "Roll your shoulders back, relax your jaw, and take five slow 4-second breaths.",
             "Stand up, leave your phone face-down, and walk around for three minutes.",
             "Close your eyes for 60 seconds and let the screen glare fade out.",
-            "Pick one distant tree, rooftop, or building outside and focus on it for a minute.",
             "Stretch your arms overhead and shake out your wrists before starting again.",
-            "Tidy one tiny square of your desk — crisp instant mental reset.",
-            "Splash cool water on your face; it wakes you up faster than any feed.",
-            "Put on one favorite song and listen with your eyes closed — zero scrolling.",
-            "Jot one thing you're proud of finishing so far today on paper.",
-            "Step onto the balcony or talk to someone nearby for a couple minutes.",
-            "Make tea or coffee without carrying your phone to the kitchen.",
-            "Stand near natural daylight for two minutes to reset your eyes."
-    };
-
-    private static final String[] BOREDOM_HOLD_BALANCED = {
-            "I hear you, {name} — boredom hits hard mid-task. I'm holding {target} for now because scrolling rarely leaves you sharper.",
-            "Totally fair to want a breather, {name}, just not a screen break. I'm keeping {target} paused while you actually recharge.",
-            "That restless itch usually fades in 90 seconds if you step away. Holding {target} — give your brain a real pause.",
-            "Study fatigue loves pretending a quick scroll will help. I'm holding {target} so you come back refreshed, not fogged out.",
-            "I'm keeping the door closed on {target}, {name}. You asked me to guard your calm, and this is one of those moments.",
-            "A break should refill your tank, not drain it further. Holding {target} right now — try something offline first.",
-            "Let's outsmart autopilot for a minute. {target} stays on hold so you can take a break that actually feels good."
-    };
-
-    private static final String[] BOREDOM_HOLD_FIRM = {
-            "Hard hold on {target}, {name}. Boredom isn't an emergency, and Firm mode means I don't cave.",
-            "Nope — {target} stays locked. Scratching a boredom itch isn't worth your focus. Step away from the screen.",
-            "Not unlocking {target} for a scroll break. You picked Firm strictness for real accountability — let's keep it.",
-            "Holding {target} firmly. Five minutes of scrolling turns into forty fast. Go take a real screen-free break.",
-            "That's a hard no on {target}, {name}. Go walk, stretch, or look outside instead."
-    };
-
-    private static final String[] VAGUE_URGENT_CHALLENGE = {
-            "Saying \"urgent\" alone doesn't unlock {target}, {name}. What specific message, file, or task can't wait?",
-            "Hold on — anyone can type \"urgent\". Tell me plainly what you actually need to finish inside {target}.",
-            "I need a concrete reason before opening {target}, not just a label. What's the exact task right now?",
-            "Slow down, {name}. If {target} is genuinely urgent, describe what you're doing there in one real sentence."
-    };
-
-    private static final String[] COOLDOWN_BLOCKED_REPLIES = {
-            "Not yet, {name} — you just had a pass on {target}. Cooldown has {mins} min left so passes stay rare instead of a loop.",
-            "I'm holding {target} firmly. You already took a pass recently ({mins} min cooldown remaining). No back-to-back unlocks.",
-            "That's a loop I won't enable. {target} stays locked for {mins} more minutes — handle the rest later.",
-            "Back-to-back passes defeat the whole point of Aetheris. {target} is cooling down ({mins} min left)."
-    };
-
-    private static final String[] DAILY_CAP_REACHED_REPLIES = {
-            "You've hit your daily pass limit ({count}/{max}) for {target} in {mode} mode. It stays locked until tomorrow, {name}.",
-            "No more passes left for {target} today ({count}/{max} used). Step away and protect the rest of your day.",
-            "Limit reached — {target} already used all {max} passes for today. I'm holding the line until midnight."
-    };
-
-    private static final String[] REPEAT_LIE_REPLIES = {
-            "You just used that exact same excuse for {target}, {name}. Copying it again won't unlock it — take a real break instead.",
-            "Nice try, same reason twice in a row. I'm keeping {target} locked — you already handled that excuse on your last pass.",
-            "I remember what you said last time. Repeating the same prompt won't bypass {target}, {name}."
-    };
-
-    private static final String[] NEGOTIATE_BALANCED = {
-            "Before I unlock {target}, what's the actual mission inside? Be specific — one honest line.",
-            "I can open {target} for a real task, {name}. What specifically do you need to do there?",
-            "Pause before opening {target}: name the exact reason it can't wait until later."
-    };
-
-    private static final String[] NEGOTIATE_FIRM = {
-            "Convince me, {name}. What concrete, necessary task requires {target} right now?",
-            "Firm mode doesn't hand out blind passes for {target}. Tell me specifically why this cannot wait.",
-            "Give me a real, specific reason for {target} — otherwise it stays closed."
-    };
-
-    private static final String[] PASS_GRANT_URGENT = {
-            "Fair enough, {name} — unlocked {target} for {mins} minutes. Do that one task and close it cleanly. ({rem} left today before lock.)",
-            "That sounds genuinely necessary. You've got {mins} minutes on {target}. Cooldown kicks in right after. ({rem} left today.)",
-            "Approved: {mins} minutes on {target}. Purpose first, then step right back out. ({rem} left today.)"
-    };
-
-    private static final String[] PUSHBACK_REPLIES = {
-            "I know the negotiation tactics, {name} — still holding {target}. No free pass loops here.",
-            "Two minutes never stays two minutes. {target} stays locked until you step away or give a real task.",
-            "That urge asking for 'just a peek' is exactly why Aetheris exists. Holding {target}.",
-            "Staying firm on {target}, {name}. Take a real breath away from the screen."
-    };
-
-    private static final String[] SKIP_THANKS_REPLIES = {
-            "Love that call, {name}. Enjoy the quiet moment — I'm right here when you're back.",
-            "Clean win. Choosing the real world once makes it noticeably easier next time.",
-            "Solid restraint, {name}. Enjoy a break without a glowing screen.",
-            "Point straight back to your own focus. Nice work."
-    };
-
-    private static final String[] LATE_NIGHT_NOTES = {
-            "Also, it's late — protecting your sleep pays off big tomorrow.",
-            "Since it's past 10 PM, skipping the scroll will make tomorrow morning feel way lighter."
-    };
-
-    private static final String[] GENERAL_REPLIES = {
-            "I'm right here, {name}. Name an app or group (with a real reason), or ask for your weekly recap.",
-            "Ready whenever you are — tell me which group you're thinking of opening, or check your weekly stats.",
-            "Quietly standing guard in {mode} mode. Ask about a group or hop into Focus for a block."
-    };
-
-    private static final String[] FOCUS_ENCOURAGEMENT = {
-            "Love that energy, {name}. Hop into Focus for a clean Pomodoro block — I'll hold every group locked.",
-            "Great moment to lock in. Start a timer on the Focus tab and put the phone face-down.",
-            "Let's make the next 25 minutes count. Set one clear intention on the Focus tab and begin."
+            "Tidy one tiny square of your desk for a crisp mental reset.",
+            "Splash cool water on your face — faster reset than any feed.",
+            "Listen to one favorite song with your eyes closed — zero scrolling."
     };
 
     private final Context appContext;
@@ -175,8 +94,8 @@ public class AetherisAiEngine {
     private final Gson gson = new Gson();
     private final Map<String, Integer> lastPickedIndex = new HashMap<>();
     private final OkHttpClient client = new OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .build();
 
     private String lastTargetKey = "";
@@ -187,56 +106,300 @@ public class AetherisAiEngine {
         this.appContext = context.getApplicationContext();
     }
 
-    public void evaluateRequest(String userText, Callback callback) {
-        final String apiKey = AetherisStore.get(appContext).getGeminiApiKey();
+    /**
+     * Queries Google's /v1beta/models endpoint with the user's key, automatically selects
+     * the best live Flash model supporting generateContent, and verifies it with a quick ping.
+     */
+    public void verifyAndSelectModel(String apiKey, VerifyCallback callback) {
+        final String cleanKey = apiKey == null ? "" : apiKey.trim();
+        final AetherisStore store = AetherisStore.get(appContext);
+
+        if (cleanKey.isEmpty()) {
+            store.setGeminiApiKey("");
+            store.setGeminiVerified(false);
+            store.setGeminiLastError("");
+            mainHandler.post(() -> callback.onResult(true, "", "Switched to built-in offline gatekeeper."));
+            return;
+        }
+
         executor.execute(() -> {
-            ChatMessage reply = null;
-            if (apiKey != null && !apiKey.isEmpty()) {
-                reply = tryGeminiReply(apiKey, userText);
-            }
-            if (reply == null) {
-                try {
-                    Thread.sleep(360);
-                } catch (InterruptedException ignored) {
+            String bestModel = null;
+            String error = null;
+
+            try {
+                // Step 1: Discover models actually enabled on THIS API key
+                String listUrl = "https://generativelanguage.googleapis.com/v1beta/models?key=" + cleanKey;
+                Request listReq = new Request.Builder().url(listUrl).get().build();
+                try (Response resp = client.newCall(listReq).execute()) {
+                    String body = resp.body() != null ? resp.body().string() : "";
+                    if (!resp.isSuccessful()) {
+                        error = extractGoogleError(resp.code(), body);
+                    } else {
+                        List<String> available = parseSupportedFlashModels(body);
+                        if (!available.isEmpty()) {
+                            bestModel = pickBestModel(available);
+                        } else {
+                            error = "Key accepted, but no generateContent Gemini models were found.";
+                        }
+                    }
                 }
-                reply = buildLocalReply(userText);
+
+                // Step 2: Run a tiny live ping to confirm generateContent succeeds
+                if (bestModel != null && error == null) {
+                    String pingError = pingModel(cleanKey, bestModel);
+                    if (pingError != null) {
+                        // Try remaining fallback names if ping failed
+                        boolean ok = false;
+                        for (String candidate : PREFERRED_MODEL_FALLBACKS) {
+                            if (candidate.equals(bestModel)) continue;
+                            if (pingModel(cleanKey, candidate) == null) {
+                                bestModel = candidate;
+                                ok = true;
+                                break;
+                            }
+                        }
+                        if (!ok) error = pingError;
+                    }
+                }
+            } catch (IOException e) {
+                error = "Network error: " + e.getMessage();
+            } catch (Exception e) {
+                error = "Verification error: " + e.getMessage();
             }
-            final ChatMessage finalReply = reply;
-            mainHandler.post(() -> callback.onReply(finalReply));
+
+            final boolean success = (error == null && bestModel != null);
+            final String chosenModel = bestModel != null ? bestModel : "";
+            final String msg;
+            if (success) {
+                store.setGeminiApiKey(cleanKey);
+                store.setGeminiModel(chosenModel);
+                store.setGeminiVerified(true);
+                store.setGeminiLastError("");
+                msg = "Connected to " + chosenModel;
+            } else {
+                store.setGeminiApiKey(cleanKey);
+                store.setGeminiVerified(false);
+                store.setGeminiLastError(error != null ? error : "Unknown error");
+                msg = error != null ? error : "Could not verify Gemini key.";
+            }
+            mainHandler.post(() -> callback.onResult(success, chosenModel, msg));
         });
     }
 
-    private ChatMessage tryGeminiReply(String apiKey, String userText) {
+    private String pingModel(String apiKey, String model) {
+        try {
+            JsonObject payload = new JsonObject();
+            JsonArray contents = new JsonArray();
+            JsonObject c = new JsonObject();
+            JsonArray parts = new JsonArray();
+            JsonObject p = new JsonObject();
+            p.addProperty("text", "Reply with OK");
+            parts.add(p);
+            c.add("parts", parts);
+            contents.add(c);
+            payload.add("contents", contents);
+
+            String url = "https://generativelanguage.googleapis.com/v1beta/models/"
+                    + model + ":generateContent?key=" + apiKey;
+            Request req = new Request.Builder()
+                    .url(url)
+                    .post(RequestBody.create(gson.toJson(payload), JSON_TYPE))
+                    .build();
+            try (Response resp = client.newCall(req).execute()) {
+                if (resp.isSuccessful()) return null;
+                String body = resp.body() != null ? resp.body().string() : "";
+                return extractGoogleError(resp.code(), body);
+            }
+        } catch (IOException e) {
+            return "Network error: " + e.getMessage();
+        }
+    }
+
+    private List<String> parseSupportedFlashModels(String jsonBody) {
+        List<String> flashModels = new ArrayList<>();
+        List<String> otherModels = new ArrayList<>();
+        try {
+            JsonObject root = JsonParser.parseString(jsonBody).getAsJsonObject();
+            JsonArray models = root.getAsJsonArray("models");
+            if (models == null) return flashModels;
+            for (JsonElement el : models) {
+                JsonObject m = el.getAsJsonObject();
+                if (!m.has("name")) continue;
+                String fullName = m.get("name").getAsString();
+                String shortName = fullName.startsWith("models/") ? fullName.substring(7) : fullName;
+                boolean supportsGen = false;
+                if (m.has("supportedGenerationMethods")) {
+                    for (JsonElement meth : m.getAsJsonArray("supportedGenerationMethods")) {
+                        if ("generateContent".equals(meth.getAsString())) {
+                            supportsGen = true;
+                            break;
+                        }
+                    }
+                }
+                if (!supportsGen) continue;
+                String lower = shortName.toLowerCase(Locale.US);
+                if (lower.contains("embedding") || lower.contains("tts") || lower.contains("imagen") || lower.contains("veo")) {
+                    continue;
+                }
+                if (lower.startsWith("gemini") && lower.contains("flash")) {
+                    flashModels.add(shortName);
+                } else if (lower.startsWith("gemini")) {
+                    otherModels.add(shortName);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return flashModels.isEmpty() ? otherModels : flashModels;
+    }
+
+    private String pickBestModel(List<String> available) {
+        // Prefer latest stable flash models (3.x -> 2.5 -> 2.0 -> flash-latest -> first available)
+        String[] priorities = {
+                "gemini-3.6-flash",
+                "gemini-3.8-flash",
+                "gemini-3.5-flash",
+                "gemini-3-flash-preview",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+                "gemini-flash-latest",
+                "gemini-2.5-flash-lite",
+                "gemini-2.0-flash-lite"
+        };
+        for (String p : priorities) {
+            if (available.contains(p)) return p;
+        }
+        return available.get(0);
+    }
+
+    private String extractGoogleError(int httpCode, String body) {
+        try {
+            JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
+            if (obj.has("error") && obj.getAsJsonObject("error").has("message")) {
+                String m = obj.getAsJsonObject("error").get("message").getAsString();
+                if (m.length() > 140) m = m.substring(0, 140) + "…";
+                return "HTTP " + httpCode + ": " + m;
+            }
+        } catch (Exception ignored) {
+        }
+        if (httpCode == 400) return "HTTP 400: Invalid API key or request format.";
+        if (httpCode == 403) return "HTTP 403: API key unauthorized or restricted.";
+        if (httpCode == 404) return "HTTP 404: Selected Gemini model not found.";
+        if (httpCode == 429) return "HTTP 429: Rate limit or quota exceeded.";
+        return "HTTP " + httpCode + " error from Gemini API.";
+    }
+
+    public void evaluateRequest(String userText, List<ChatMessage> history, Callback callback) {
+        final AetherisStore store = AetherisStore.get(appContext);
+        final String apiKey = store.getGeminiApiKey();
+        final List<ChatMessage> historySnapshot = history != null ? new ArrayList<>(history) : new ArrayList<>();
+
+        executor.execute(() -> {
+            if (apiKey != null && !apiKey.isEmpty()) {
+                GeminiResult res = tryGeminiReply(apiKey, userText, historySnapshot);
+                if (res.reply != null) {
+                    store.setGeminiVerified(true);
+                    store.setGeminiLastError("");
+                    mainHandler.post(() -> callback.onReply(res.reply, true, ""));
+                    return;
+                } else {
+                    String err = res.error != null ? res.error : "Gemini request failed.";
+                    store.setGeminiLastError(err);
+                    // Surface real error honestly instead of silently faking Gemini!
+                    ChatMessage fallback = buildLocalReply(userText);
+                    mainHandler.post(() -> callback.onReply(fallback, false, err));
+                    return;
+                }
+            }
+            try {
+                Thread.sleep(320);
+            } catch (InterruptedException ignored) {
+            }
+            ChatMessage local = buildLocalReply(userText);
+            mainHandler.post(() -> callback.onReply(local, false, ""));
+        });
+    }
+
+    private static class GeminiResult {
+        final ChatMessage reply;
+        final String error;
+        GeminiResult(ChatMessage reply, String error) {
+            this.reply = reply;
+            this.error = error;
+        }
+    }
+
+    private GeminiResult tryGeminiReply(String apiKey, String userText, List<ChatMessage> history) {
+        AetherisStore store = AetherisStore.get(appContext);
+        String activeModel = store.getGeminiModel();
+        if (activeModel == null || activeModel.trim().isEmpty()) {
+            activeModel = "gemini-2.5-flash";
+        }
+
+        // First try configured model; if 404, auto-rediscover once and retry!
+        GeminiResult first = callGeminiModel(apiKey, activeModel, userText, history);
+        if (first.reply != null) return first;
+
+        if (first.error != null && (first.error.contains("HTTP 404") || first.error.contains("not found"))) {
+            try {
+                String listUrl = "https://generativelanguage.googleapis.com/v1beta/models?key=" + apiKey;
+                try (Response resp = client.newCall(new Request.Builder().url(listUrl).get().build()).execute()) {
+                    if (resp.isSuccessful() && resp.body() != null) {
+                        List<String> avail = parseSupportedFlashModels(resp.body().string());
+                        if (!avail.isEmpty()) {
+                            String recovered = pickBestModel(avail);
+                            store.setGeminiModel(recovered);
+                            return callGeminiModel(apiKey, recovered, userText, history);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return first;
+    }
+
+    private GeminiResult callGeminiModel(String apiKey, String model, String userText, List<ChatMessage> history) {
         try {
             AetherisStore store = AetherisStore.get(appContext);
-            String model = store.getGeminiModel();
             List<AppGroup> groups = store.getAppGroups();
             StringBuilder summary = new StringBuilder();
             for (AppGroup g : groups) {
                 if (summary.length() > 0) summary.append("; ");
-                summary.append("Group '").append(g.name).append("' (limit ").append(g.thresholdMinutes)
-                        .append("m): ").append(g.appLabels.values());
+                summary.append(g.name).append(" (limit ").append(g.thresholdMinutes)
+                        .append("m, apps: ").append(g.appLabels.values()).append(")");
             }
             String strictness = store.getStrictness();
             boolean focusActive = store.isFocusSessionActive() && "focus".equals(store.getFocusPhase());
+            int maxDaily = store.getMaxDailyPassesPerTarget();
+            int cooldown = store.getPassCooldownMinutes();
+            DayStats today = store.getTodayStats();
 
-            TargetMatch m = findTargetMatch(userText.toLowerCase(Locale.US));
-            String passContext = "";
-            if (m != null) {
-                AetherisStore.PassHistoryRecord h = store.getPassHistory(m.passKey);
-                passContext = "Target '" + m.label + "' passes used today: " + h.countToday + "/"
-                        + store.getMaxDailyPassesPerTarget()
-                        + ", previous reason: '" + h.lastReasonNormalized + "'.";
+            TargetMatch detected = findTargetMatch(userText.toLowerCase(Locale.US));
+            String passStatus = "";
+            if (detected != null) {
+                AetherisStore.PassHistoryRecord h = store.getPassHistory(detected.passKey);
+                long minsAgo = h.lastGrantedAtMs > 0 ? (System.currentTimeMillis() - h.lastGrantedAtMs) / 60_000L : -1;
+                passStatus = "Target '" + detected.label + "' status: " + h.countToday + "/" + maxDaily
+                        + " passes used today"
+                        + (minsAgo >= 0 ? (", last pass was " + minsAgo + " min ago (cooldown " + cooldown + "m), last reason was '" + h.lastReasonNormalized + "'") : ", no passes used today")
+                        + ".";
             }
 
-            String systemPrompt = "You are Aetheris, a strict, warm, anti-bypass AI focus gatekeeper. "
-                    + "User: " + store.getProfile().getFirstName() + ". Strictness: " + strictness + ". "
-                    + "Focus active: " + focusActive + ". " + passContext + " "
-                    + "Groups: " + (summary.length() == 0 ? "none" : summary) + ". "
-                    + "Rules: NEVER easily grant passes. Reject vague words like 'urgent' without specific details. "
-                    + "Reject repeated excuses or boredom/scrolling requests firmly and suggest an offline break. "
-                    + "Only grant a pass (5-15 min) for a genuinely specific, non-repeated, necessary task, and NEVER exceed daily pass limit. "
-                    + "Respond ONLY JSON: {\"decision\":\"hold|pass|negotiate|none\",\"appName\":\"\",\"packageName\":\"\",\"minutes\":0,\"offlineSuggestion\":\"\",\"reply\":\"natural 1-3 sentence reply\"}.";
+            String systemPrompt = "You are Aetheris, a calm, sharp, emotionally intelligent focus companion inside an Android app blocker. "
+                    + "Speak like a thoughtful, honest human friend — clear, natural, direct, zero robotic phrasing, zero gibberish, never preachy. "
+                    + "User's name: " + store.getProfile().getFirstName() + ". "
+                    + "Strictness: " + strictness + " (gentle=supportive; balanced=thoughtful gatekeeper; firm=strict accountability). "
+                    + "Focus Pomodoro active right now: " + focusActive + ". "
+                    + "Today: " + today.holdsKept + " holds kept, " + today.passesGranted + " passes granted. "
+                    + "User's App Groups: " + (summary.length() == 0 ? "none created yet" : summary) + ". "
+                    + passStatus + "\n"
+                    + "Gatekeeper rules:\n"
+                    + "1. Understand the full conversation naturally. Answer general questions cleanly and helpfully too.\n"
+                    + "2. If they want to open a guarded app/group because they are bored, resting, doomscrolling, or procrastinating -> decision='hold'. Give warm, honest pushback + a specific offline break idea.\n"
+                    + "3. If they just say 'urgent' or 'important' with NO real details, or repeat an old excuse -> decision='negotiate' or 'hold'. Ask one sharp follow-up question.\n"
+                    + "4. Only grant decision='pass' (minutes 5-15) when they give a genuine, concrete, specific task AND haven't exceeded their daily cap or cooldown.\n"
+                    + "Return ONLY a valid JSON object matching:\n"
+                    + "{\"decision\":\"hold|pass|negotiate|none\",\"targetName\":\"\",\"minutes\":0,\"offlineSuggestion\":\"\",\"reply\":\"Your natural clear reply in 1-3 short sentences\"}";
 
             JsonObject payload = new JsonObject();
             JsonObject sys = new JsonObject();
@@ -247,20 +410,39 @@ public class AetherisAiEngine {
             sys.add("parts", sysParts);
             payload.add("system_instruction", sys);
 
+            // Real multi-turn conversation history (last 10 turns before current)
             JsonArray contents = new JsonArray();
-            JsonObject userContent = new JsonObject();
-            userContent.addProperty("role", "user");
-            JsonArray userParts = new JsonArray();
-            JsonObject up = new JsonObject();
-            up.addProperty("text", userText);
-            userParts.add(up);
-            userContent.add("parts", userParts);
-            contents.add(userContent);
+            int start = Math.max(0, history.size() - 10);
+            for (int i = start; i < history.size(); i++) {
+                ChatMessage cm = history.get(i);
+                if (cm.text == null || cm.text.trim().isEmpty()) continue;
+                JsonObject turn = new JsonObject();
+                turn.addProperty("role", ChatMessage.ROLE_USER.equals(cm.role) ? "user" : "model");
+                JsonArray tp = new JsonArray();
+                JsonObject tpo = new JsonObject();
+                tpo.addProperty("text", cm.text);
+                tp.add(tpo);
+                turn.add("parts", tp);
+                contents.add(turn);
+            }
+            // Ensure current user message is at the end (avoid duplicating if already appended)
+            if (history.isEmpty() || !userText.equals(history.get(history.size() - 1).text)
+                    || !ChatMessage.ROLE_USER.equals(history.get(history.size() - 1).role)) {
+                JsonObject cur = new JsonObject();
+                cur.addProperty("role", "user");
+                JsonArray cp = new JsonArray();
+                JsonObject cpo = new JsonObject();
+                cpo.addProperty("text", userText);
+                cp.add(cpo);
+                cur.add("parts", cp);
+                contents.add(cur);
+            }
             payload.add("contents", contents);
 
             JsonObject genCfg = new JsonObject();
             genCfg.addProperty("responseMimeType", "application/json");
-            genCfg.addProperty("temperature", 0.72);
+            genCfg.addProperty("temperature", 0.7);
+            genCfg.addProperty("maxOutputTokens", 350);
             payload.add("generationConfig", genCfg);
 
             String url = "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -272,195 +454,221 @@ public class AetherisAiEngine {
                     .build();
 
             try (Response resp = client.newCall(req).execute()) {
-                if (!resp.isSuccessful() || resp.body() == null) return null;
-                String body = resp.body().string();
-                JsonObject root = JsonParser.parseString(body).getAsJsonObject();
-                String rawJson = root.getAsJsonArray("candidates")
-                        .get(0).getAsJsonObject()
-                        .getAsJsonObject("content")
-                        .getAsJsonArray("parts")
-                        .get(0).getAsJsonObject()
-                        .get("text").getAsString();
-
-                JsonObject parsed = JsonParser.parseString(rawJson).getAsJsonObject();
-                String replyText = parsed.has("reply") ? parsed.get("reply").getAsString() : "";
-                if (replyText.isEmpty()) return null;
-
-                ChatMessage msg = ChatMessage.bot(replyText);
-                String decision = parsed.has("decision") ? parsed.get("decision").getAsString() : "none";
-                String appName = parsed.has("appName") ? parsed.get("appName").getAsString() : "";
-                String pkg = parsed.has("packageName") ? parsed.get("packageName").getAsString() : "";
-                int mins = parsed.has("minutes") ? parsed.get("minutes").getAsInt() : 0;
-                String offline = parsed.has("offlineSuggestion") ? parsed.get("offlineSuggestion").getAsString() : "";
-
-                if (pkg.isEmpty() && !appName.isEmpty()) {
-                    TargetMatch match = findTargetMatch(appName.toLowerCase(Locale.US));
-                    if (match != null) {
-                        pkg = match.passKey;
-                        appName = match.label;
-                    }
+                String body = resp.body() != null ? resp.body().string() : "";
+                if (!resp.isSuccessful()) {
+                    return new GeminiResult(null, extractGoogleError(resp.code(), body));
                 }
 
-                // Hard local guardrail: even live Gemini CANNOT override cooldown or daily cap!
+                String rawText = extractReplyTextFromGeminiResponse(body);
+                if (rawText == null || rawText.trim().isEmpty()) {
+                    return new GeminiResult(null, "Empty response from " + model);
+                }
+
+                String cleaned = stripCodeFences(rawText.trim());
+                JsonObject parsed = tryParseJsonObject(cleaned);
+
+                // Even if Gemini replied in plain readable text instead of JSON, show it cleanly!
+                if (parsed == null) {
+                    return new GeminiResult(ChatMessage.bot(cleaned), null);
+                }
+
+                String replyText = parsed.has("reply") && !parsed.get("reply").isJsonNull()
+                        ? parsed.get("reply").getAsString().trim() : "";
+                if (replyText.isEmpty()) {
+                    return new GeminiResult(ChatMessage.bot(cleaned), null);
+                }
+
+                ChatMessage msg = ChatMessage.bot(replyText);
+                String decision = parsed.has("decision") && !parsed.get("decision").isJsonNull()
+                        ? parsed.get("decision").getAsString().trim() : "none";
+                String targetName = parsed.has("targetName") && !parsed.get("targetName").isJsonNull()
+                        ? parsed.get("targetName").getAsString().trim() : "";
+                int mins = parsed.has("minutes") && !parsed.get("minutes").isJsonNull()
+                        ? parsed.get("minutes").getAsInt() : 0;
+                String offline = parsed.has("offlineSuggestion") && !parsed.get("offlineSuggestion").isJsonNull()
+                        ? parsed.get("offlineSuggestion").getAsString().trim() : "";
+
+                TargetMatch match = !targetName.isEmpty()
+                        ? findTargetMatch(targetName.toLowerCase(Locale.US))
+                        : detected;
+
+                String pkg = match != null ? match.passKey : "";
+                String friendly = match != null ? match.label : targetName;
+
+                // Hard local guardrail: live Gemini CANNOT bypass daily cap, cooldown, or duplicate excuse!
                 if ("pass".equalsIgnoreCase(decision) && !pkg.isEmpty()) {
                     AetherisStore.PassHistoryRecord hist = store.getPassHistory(pkg);
-                    int maxDaily = store.getMaxDailyPassesPerTarget();
-                    long elapsedMins = (System.currentTimeMillis() - hist.lastGrantedAtMs) / 60_000L;
-                    int cooldown = store.getPassCooldownMinutes();
-                    if (hist.countToday >= maxDaily || (hist.lastGrantedAtMs > 0 && elapsedMins < cooldown)) {
+                    long elapsedMins = hist.lastGrantedAtMs > 0
+                            ? (System.currentTimeMillis() - hist.lastGrantedAtMs) / 60_000L : 9999L;
+                    if (hist.countToday >= maxDaily) {
                         msg.actionType = ChatMessage.ACTION_HOLD;
-                        msg.text = hist.countToday >= maxDaily
-                                ? "Daily pass limit reached (" + hist.countToday + "/" + maxDaily + ") for "
-                                + (appName.isEmpty() ? store.getFriendlyPassName(pkg) : appName) + ". Locked until tomorrow."
-                                : "Cooldown active (" + Math.max(1, cooldown - elapsedMins) + "m left). No back-to-back passes.";
+                        msg.text = "Daily pass limit reached (" + hist.countToday + "/" + maxDaily
+                                + ") for " + friendly + ". Keeping it locked until tomorrow.";
                         msg.targetPackage = pkg;
-                        msg.targetAppName = appName;
-                        return msg;
+                        msg.targetAppName = friendly;
+                        return new GeminiResult(msg, null);
                     }
+                    if (hist.lastGrantedAtMs > 0 && elapsedMins < cooldown) {
+                        long left = Math.max(1, cooldown - elapsedMins);
+                        msg.actionType = ChatMessage.ACTION_HOLD;
+                        msg.text = "Cooldown active for " + friendly + " (" + left
+                                + " min left). No back-to-back passes.";
+                        msg.targetPackage = pkg;
+                        msg.targetAppName = friendly;
+                        return new GeminiResult(msg, null);
+                    }
+                    String norm = AetherisStore.normalizeReason(userText);
+                    if (!hist.lastReasonNormalized.isEmpty() && isSimilarReason(norm, hist.lastReasonNormalized)) {
+                        msg.actionType = ChatMessage.ACTION_HOLD;
+                        msg.text = "You already used that same reason for " + friendly
+                                + ". Keeping it held until a real new need comes up.";
+                        msg.targetPackage = pkg;
+                        msg.targetAppName = friendly;
+                        return new GeminiResult(msg, null);
+                    }
+
                     int safeMins = Math.max(5, Math.min(15, mins > 0 ? mins : 10));
                     long expiry = store.grantPass(pkg, safeMins);
                     store.recordPassJustification(pkg, userText);
                     msg.actionType = ChatMessage.ACTION_PASS;
                     msg.targetPackage = pkg;
-                    msg.targetAppName = appName.isEmpty() ? store.getFriendlyPassName(pkg) : appName;
+                    msg.targetAppName = friendly;
                     msg.passMinutes = safeMins;
                     msg.passExpiryMillis = expiry;
                 } else if ("hold".equalsIgnoreCase(decision)) {
                     msg.actionType = ChatMessage.ACTION_HOLD;
                     msg.targetPackage = pkg;
-                    msg.targetAppName = appName;
+                    msg.targetAppName = friendly;
                     msg.offlineSuggestion = offline.isEmpty() ? randomOfflineIdea() : offline;
                 } else if ("negotiate".equalsIgnoreCase(decision)) {
                     msg.actionType = ChatMessage.ACTION_NEGOTIATE;
                     msg.targetPackage = pkg;
-                    msg.targetAppName = appName;
+                    msg.targetAppName = friendly;
                     msg.offlineSuggestion = offline.isEmpty() ? randomOfflineIdea() : offline;
                 }
-                return msg;
+                return new GeminiResult(msg, null);
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException e) {
+            return new GeminiResult(null, "Network error: " + e.getMessage());
+        } catch (Exception e) {
+            return new GeminiResult(null, "Parse error: " + e.getMessage());
+        }
+    }
+
+    /** Safely extracts non-thought text across all parts (fixes gemini-2.5+ thinking parts!). */
+    private String extractReplyTextFromGeminiResponse(String jsonBody) {
+        try {
+            JsonObject root = JsonParser.parseString(jsonBody).getAsJsonObject();
+            JsonArray candidates = root.getAsJsonArray("candidates");
+            if (candidates == null || candidates.size() == 0) return null;
+            JsonObject content = candidates.get(0).getAsJsonObject().getAsJsonObject("content");
+            if (content == null || !content.has("parts")) return null;
+            JsonArray parts = content.getAsJsonArray("parts");
+            StringBuilder sb = new StringBuilder();
+            for (JsonElement el : parts) {
+                JsonObject part = el.getAsJsonObject();
+                // Skip internal reasoning/thought parts emitted by newer Gemini models
+                if (part.has("thought") && part.get("thought").getAsBoolean()) continue;
+                if (part.has("text")) {
+                    sb.append(part.get("text").getAsString());
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) {
             return null;
         }
     }
 
+    private String stripCodeFences(String raw) {
+        String s = raw.trim();
+        if (s.startsWith("```")) {
+            int firstNewline = s.indexOf('\n');
+            if (firstNewline > 0) s = s.substring(firstNewline + 1);
+            if (s.endsWith("```")) s = s.substring(0, s.length() - 3);
+        }
+        return s.trim();
+    }
+
+    private JsonObject tryParseJsonObject(String raw) {
+        try {
+            int start = raw.indexOf('{');
+            int end = raw.lastIndexOf('}');
+            if (start >= 0 && end > start) {
+                return JsonParser.parseString(raw.substring(start, end + 1)).getAsJsonObject();
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    // --- Crisp offline fallback (used only when no Gemini key or network is unavailable) ---
     private ChatMessage buildLocalReply(String rawText) {
         AetherisStore store = AetherisStore.get(appContext);
         String text = rawText == null ? "" : rawText.trim();
         String lower = text.toLowerCase(Locale.US);
         String name = store.getProfile().getFirstName();
         String strictness = store.getStrictness();
-        String modeLabel = capitalize(strictness);
-        boolean isGentle = AetherisStore.STRICTNESS_GENTLE.equals(strictness);
         boolean isFirm = AetherisStore.STRICTNESS_FIRM.equals(strictness);
+        boolean isGentle = AetherisStore.STRICTNESS_GENTLE.equals(strictness);
         boolean focusActive = store.isFocusSessionActive() && "focus".equals(store.getFocusPhase());
-        int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
-        boolean isLateNight = (hour >= 22 || hour < 5);
 
-        // 1. Weekly recap
-        if (containsAny(lower, "recap", "weekly", "stats", "progress", "how am i doing", "summary", "report")) {
-            lastWasNegotiation = false;
+        if (containsAny(lower, "recap", "weekly", "stats", "progress", "summary")) {
             List<DayStats> week = store.getLast7DaysStats();
-            int holds = 0, passes = 0, focusSessions = 0, reclaimed = 0;
+            int holds = 0, passes = 0, focus = 0, reclaimed = 0;
             for (DayStats d : week) {
                 holds += d.holdsKept;
                 passes += d.passesGranted;
-                focusSessions += d.focusSessions;
+                focus += d.focusSessions;
                 reclaimed += d.reclaimedMinutes;
             }
-            int total = holds + passes;
-            int holdRate = total > 0 ? Math.round((holds * 100f) / total) : 100;
-            ChatMessage m = ChatMessage.bot("Your last 7 days, " + name + ":\n"
-                    + "• " + holds + " holds kept (" + holdRate + "% hold rate)\n"
-                    + "• " + passes + " passes used\n"
-                    + "• " + focusSessions + " focus blocks\n"
-                    + "• " + FormatUtil.formatMinutesLong(reclaimed) + " reclaimed\n\n"
-                    + (holds >= passes ? "You're genuinely steering your attention." : "Turn one extra urge into a walk this week and watch this flip."));
+            ChatMessage m = ChatMessage.bot("Last 7 days: " + holds + " holds kept, " + passes
+                    + " passes used, " + focus + " focus blocks, " + FormatUtil.formatMinutesLong(reclaimed) + " reclaimed.");
             m.actionType = ChatMessage.ACTION_RECAP;
             return m;
         }
 
-        // 2. Accepting hold / stepping away
-        if (containsAny(lower, "thanks", "thank you", "skip it", "i'll skip", "never mind", "nevermind", "i'll walk", "going offline", "fair point", "good call")) {
+        if (containsAny(lower, "thanks", "thank you", "skip it", "i'll skip", "nevermind", "never mind")) {
             lastWasNegotiation = false;
-            return ChatMessage.bot(pickNoRepeat("skip", SKIP_THANKS_REPLIES).replace("{name}", name));
+            return ChatMessage.bot("Nice call, " + name + ". Enjoy the quiet break.");
         }
 
         TargetMatch match = findTargetMatch(lower);
-        boolean hasReasonKeyword = containsAny(lower,
-                "urgent", "emergency", "important", "mom", "dad", "family", "boss", "doctor",
-                "work", "client", "reply", "message", "call", "text", "lecture", "assignment",
-                "research", "study material", "pdf", "notes", "ticket", "flight", "map", "directions",
-                "otp", "bank", "payment", "exam", "deadline", "class", "project", "meeting", "email",
-                "verify", "submit", "upload", "schedule", "calendar", "send", "download", "homework", "code", "fix");
-
+        boolean hasReason = containsAny(lower,
+                "urgent", "important", "mom", "dad", "family", "boss", "doctor", "work", "client",
+                "reply", "message", "call", "lecture", "assignment", "research", "pdf", "notes",
+                "ticket", "flight", "map", "directions", "otp", "bank", "payment", "exam", "deadline",
+                "class", "project", "meeting", "email", "submit", "upload", "homework", "code");
         boolean mentionsBoredom = containsAny(lower,
-                "bored", "boring", "scroll", "doomscroll", "doom scroll", "kill time", "habit", "relax",
-                "tired of studying", "procrastinat", "nothing to do", "reels", "shorts", "memes",
-                "feed", "break", "time pass", "timepass", "fun", "play", "rest");
+                "bored", "boring", "scroll", "doomscroll", "doom scroll", "kill time", "break",
+                "reels", "shorts", "memes", "feed", "procrastinat", "rest", "play");
 
-        if (match == null && lastWasNegotiation && !lastTargetKey.isEmpty()
-                && (hasReasonKeyword || mentionsBoredom || countMeaningfulWords(lower) >= 3)) {
+        if (match == null && lastWasNegotiation && !lastTargetKey.isEmpty() && (hasReason || mentionsBoredom || countMeaningfulWords(lower) >= 3)) {
             match = new TargetMatch(lastTargetKey, lastTargetLabel);
         }
 
-        boolean isPushback = containsAny(lower, "please", "pls", "come on", "cmon", "just 2 min", "just 1 min", "stop blocking", "unlock it", "unfair", "bro", "again");
-        boolean asksToOpen = match != null || containsAny(lower, "open", "pass", "unlock", "use", "let me", "access", "check");
-
-        // 3. Pushback without a real reason -> Firm hold
-        if (isPushback && !hasReasonKeyword) {
-            String targetName = lastTargetLabel.isEmpty() ? "that app" : lastTargetLabel;
-            ChatMessage m = ChatMessage.bot(pickNoRepeat("pushback", PUSHBACK_REPLIES)
-                    .replace("{name}", name).replace("{target}", targetName) + " " + randomOfflineIdea());
-            m.actionType = ChatMessage.ACTION_HOLD;
-            m.targetPackage = lastTargetKey;
-            m.targetAppName = lastTargetLabel;
-            return m;
-        }
-
-        // 4. Anti-bypass checks BEFORE granting ANY pass for a target!
-        if (match != null && (asksToOpen || lastWasNegotiation)) {
+        if (match != null) {
             AetherisStore.PassHistoryRecord hist = store.getPassHistory(match.passKey);
             int maxDaily = store.getMaxDailyPassesPerTarget();
-            int cooldownMins = store.getPassCooldownMinutes();
-            long minsSinceLast = hist.lastGrantedAtMs > 0
-                    ? (System.currentTimeMillis() - hist.lastGrantedAtMs) / 60_000L
-                    : 9999L;
+            int cooldown = store.getPassCooldownMinutes();
+            long elapsed = hist.lastGrantedAtMs > 0 ? (System.currentTimeMillis() - hist.lastGrantedAtMs) / 60_000L : 9999L;
 
-            // 4a. Daily pass cap reached -> HARD LOCK until tomorrow!
-            if (hist.countToday >= maxDaily && !mentionsBoredom) {
-                lastWasNegotiation = false;
-                ChatMessage m = ChatMessage.bot(pickNoRepeat("dailycap", DAILY_CAP_REACHED_REPLIES)
-                        .replace("{name}", name)
-                        .replace("{target}", match.label)
-                        .replace("{count}", String.valueOf(hist.countToday))
-                        .replace("{max}", String.valueOf(maxDaily))
-                        .replace("{mode}", modeLabel) + " " + randomOfflineIdea());
+            if (hist.countToday >= maxDaily) {
+                ChatMessage m = ChatMessage.bot("Daily limit reached (" + hist.countToday + "/" + maxDaily + ") for " + match.label + ". Locked until tomorrow.");
                 m.actionType = ChatMessage.ACTION_HOLD;
                 m.targetPackage = match.passKey;
                 m.targetAppName = match.label;
                 return m;
             }
-
-            // 4b. Cooldown active -> HARD LOCK against rapid back-to-back pass spam!
-            if (hist.lastGrantedAtMs > 0 && minsSinceLast < cooldownMins && !mentionsBoredom) {
-                long left = Math.max(1, cooldownMins - minsSinceLast);
-                lastWasNegotiation = false;
-                ChatMessage m = ChatMessage.bot(pickNoRepeat("cooldown", COOLDOWN_BLOCKED_REPLIES)
-                        .replace("{name}", name)
-                        .replace("{target}", match.label)
-                        .replace("{mins}", String.valueOf(left)) + " " + randomOfflineIdea());
+            if (hist.lastGrantedAtMs > 0 && elapsed < cooldown) {
+                ChatMessage m = ChatMessage.bot("Cooldown active for " + match.label + " (" + Math.max(1, cooldown - elapsed) + " min left).");
                 m.actionType = ChatMessage.ACTION_HOLD;
                 m.targetPackage = match.passKey;
                 m.targetAppName = match.label;
                 return m;
             }
-
-            // 4c. Repeated / copy-pasted excuse detection!
             String norm = AetherisStore.normalizeReason(text);
             if (!hist.lastReasonNormalized.isEmpty() && isSimilarReason(norm, hist.lastReasonNormalized)) {
-                lastWasNegotiation = false;
-                ChatMessage m = ChatMessage.bot(pickNoRepeat("repeat", REPEAT_LIE_REPLIES)
-                        .replace("{name}", name).replace("{target}", match.label) + " " + randomOfflineIdea());
+                ChatMessage m = ChatMessage.bot("You already used that exact excuse for " + match.label + ". Keeping it held.");
                 m.actionType = ChatMessage.ACTION_HOLD;
                 m.targetPackage = match.passKey;
                 m.targetAppName = match.label;
@@ -468,124 +676,57 @@ public class AetherisAiEngine {
             }
         }
 
-        // 5. Boredom / doomscroll / rest break -> STRICT HOLD (no easy pass button!)
-        if (asksToOpen && mentionsBoredom) {
-            String targetLabel = match != null ? match.label : "that app";
-            if (match != null) {
-                lastTargetKey = match.passKey;
-                lastTargetLabel = match.label;
-            }
-            lastWasNegotiation = false;
-            String idea = randomOfflineIdea();
-            String lateNote = isLateNight ? " " + pickNoRepeat("late", LATE_NIGHT_NOTES) : "";
-
-            if (focusActive) {
-                long rem = Math.max(0, store.getFocusEndMillis() - System.currentTimeMillis());
-                ChatMessage m = ChatMessage.bot("You're mid-focus block (" + FormatUtil.formatCountdown(rem)
-                        + " left). Holding " + targetLabel + " so your streak stays clean. " + idea + lateNote);
-                m.actionType = ChatMessage.ACTION_HOLD;
-                m.targetPackage = match != null ? match.passKey : "";
-                m.targetAppName = targetLabel;
-                m.offlineSuggestion = idea;
-                return m;
-            }
-
-            String[] pool = isFirm ? BOREDOM_HOLD_FIRM : BOREDOM_HOLD_BALANCED;
-            ChatMessage m = ChatMessage.bot(pickNoRepeat(isFirm ? "bfirm" : "bbal", pool)
-                    .replace("{name}", name).replace("{target}", targetLabel) + " " + idea + lateNote);
+        if (mentionsBoredom) {
+            String t = match != null ? match.label : "that app";
+            ChatMessage m = ChatMessage.bot("Holding " + t + " — scrolling won't recharge you. " + randomOfflineIdea());
             m.actionType = ChatMessage.ACTION_HOLD;
             m.targetPackage = match != null ? match.passKey : "";
-            m.targetAppName = targetLabel;
-            m.offlineSuggestion = idea;
+            m.targetAppName = t;
             return m;
         }
 
-        // 6. Genuine / urgent need — MUST contain SPECIFIC context, not just the word "urgent"!
-        if (asksToOpen && hasReasonKeyword) {
-            boolean isConcreteTask = containsAny(lower,
-                    "mom", "dad", "brother", "sister", "doctor", "boss", "client", "teacher", "professor",
-                    "pdf", "notes", "assignment", "homework", "lecture", "research", "project", "meeting",
-                    "otp", "bank", "payment", "ticket", "flight", "train", "map", "directions",
-                    "submit", "upload", "download", "exam", "deadline", "schedule", "invoice", "email", "code");
-            int specificWords = countMeaningfulWords(lower);
-            boolean lazyUrgent = !isConcreteTask && specificWords < 2;
-
-            if (match != null && lazyUrgent && !isGentle) {
+        if (match != null && hasReason) {
+            boolean concrete = containsAny(lower,
+                    "mom", "dad", "doctor", "boss", "client", "pdf", "notes", "assignment",
+                    "homework", "lecture", "project", "meeting", "otp", "bank", "payment",
+                    "ticket", "flight", "map", "submit", "upload", "exam", "email", "code");
+            if (!concrete && !isGentle) {
                 lastTargetKey = match.passKey;
                 lastTargetLabel = match.label;
                 lastWasNegotiation = true;
-                ChatMessage m = ChatMessage.bot(pickNoRepeat("vague", VAGUE_URGENT_CHALLENGE)
-                        .replace("{name}", name).replace("{target}", match.label));
+                ChatMessage m = ChatMessage.bot("Saying \"urgent\" alone isn't enough — what specific task do you need inside " + match.label + "?");
                 m.actionType = ChatMessage.ACTION_NEGOTIATE;
                 m.targetPackage = match.passKey;
                 m.targetAppName = match.label;
                 return m;
             }
-
-            if (match == null) {
-                lastWasNegotiation = true;
-                return ChatMessage.bot("Tell me which app or group you need, plus the exact task — I'll evaluate a short pass.");
-            }
-
-            int requestedMins = extractRequestedMinutes(lower);
-            int baseMins = requestedMins > 0 ? requestedMins
-                    : (containsAny(lower, "otp", "ticket", "verify", "reply", "quick") ? 5
-                    : (containsAny(lower, "lecture", "research", "pdf", "assignment", "project", "meeting") ? 15 : 8));
-            int passMins = isFirm ? (focusActive ? 5 : Math.min(8, Math.max(5, baseMins)))
-                    : (isGentle ? Math.min(15, Math.max(5, baseMins)) : Math.min(12, Math.max(5, baseMins)));
-
-            long expiry = store.grantPass(match.passKey, passMins);
+            int mins = isFirm ? (focusActive ? 5 : 8) : (isGentle ? 12 : 10);
+            int req = extractRequestedMinutes(lower);
+            if (req > 0) mins = Math.max(5, Math.min(isFirm ? 8 : 15, req));
+            long exp = store.grantPass(match.passKey, mins);
             store.recordPassJustification(match.passKey, text);
-            int usedNow = store.getPassHistory(match.passKey).countToday;
-            int leftToday = Math.max(0, store.getMaxDailyPassesPerTarget() - usedNow);
-            String remLabel = leftToday == 0 ? "0 passes" : (leftToday == 1 ? "1 pass" : leftToday + " passes");
-
             lastWasNegotiation = false;
-            lastTargetKey = match.passKey;
-            lastTargetLabel = match.label;
-
-            ChatMessage m = ChatMessage.bot(pickNoRepeat("pass", PASS_GRANT_URGENT)
-                    .replace("{name}", name)
-                    .replace("{target}", match.label)
-                    .replace("{mins}", String.valueOf(passMins))
-                    .replace("{rem}", remLabel));
+            ChatMessage m = ChatMessage.bot("Unlocked " + match.label + " for " + mins + " minutes. Handle that task and step back out.");
             m.actionType = ChatMessage.ACTION_PASS;
             m.targetPackage = match.passKey;
             m.targetAppName = match.label;
-            m.passMinutes = passMins;
-            m.passExpiryMillis = expiry;
+            m.passMinutes = mins;
+            m.passExpiryMillis = exp;
             return m;
         }
 
-        // 7. Vague open request with NO reason yet -> Ask for concrete reason! (NO free auto-pass!)
-        if (asksToOpen && match != null) {
+        if (match != null) {
             lastTargetKey = match.passKey;
             lastTargetLabel = match.label;
             lastWasNegotiation = true;
-            String[] pool = isFirm ? NEGOTIATE_FIRM : NEGOTIATE_BALANCED;
-            ChatMessage m = ChatMessage.bot(pickNoRepeat(isFirm ? "nfirm" : "nbal", pool)
-                    .replace("{name}", name).replace("{target}", match.label));
+            ChatMessage m = ChatMessage.bot("What specifically do you need inside " + match.label + " right now?");
             m.actionType = ChatMessage.ACTION_NEGOTIATE;
             m.targetPackage = match.passKey;
             m.targetAppName = match.label;
-            m.offlineSuggestion = randomOfflineIdea();
             return m;
         }
 
-        // 8. Focus motivation
-        if (containsAny(lower, "focus", "study", "start", "pomodoro", "work", "concentrate")) {
-            lastWasNegotiation = false;
-            return ChatMessage.bot(pickNoRepeat("focus", FOCUS_ENCOURAGEMENT).replace("{name}", name));
-        }
-
-        if (containsAny(lower, "hi", "hello", "hey", "yo", "sup")) {
-            return ChatMessage.bot("Hey " + name + " — guarding in " + modeLabel
-                    + " mode (max " + store.getMaxDailyPassesPerTarget() + "/day per group, "
-                    + store.getPassCooldownMinutes() + "m cooldown). What's up?");
-        }
-
-        return ChatMessage.bot(pickNoRepeat("general", GENERAL_REPLIES)
-                .replace("{name}", name).replace("{mode}", modeLabel));
+        return ChatMessage.bot("Hey " + name + " — tell me which app or group you need and why, or say \"weekly recap\".");
     }
 
     private int countMeaningfulWords(String normalizedLower) {
@@ -602,10 +743,9 @@ public class AetherisAiEngine {
         if (a.equals(b)) return true;
         Set<String> setA = new HashSet<>(Arrays.asList(a.split(" ")));
         Set<String> setB = new HashSet<>(Arrays.asList(b.split(" ")));
-        setA.retainAll(STOP_WORDS.isEmpty() ? new HashSet<>() : setB);
-        int overlap = setA.size();
+        setA.retainAll(setB);
         int minLen = Math.min(a.split(" ").length, b.split(" ").length);
-        return minLen >= 2 && (overlap / (float) minLen) >= 0.75f;
+        return minLen >= 2 && (setA.size() / (float) minLen) >= 0.75f;
     }
 
     private static class TargetMatch {
@@ -642,7 +782,6 @@ public class AetherisAiEngine {
                 if ((q.contains("yt") || q.contains("youtube")) && lowerAll.contains("youtube")) return new TargetMatch(pkg, lbl);
                 if (q.contains("chrome") && lowerAll.contains("chrome")) return new TargetMatch(pkg, lbl);
                 if (q.contains("browser") && (lowerAll.contains("chrome") || lowerAll.contains("browser") || lowerAll.contains("firefox"))) return new TargetMatch(pkg, lbl);
-                if (q.contains("tiktok") && (lowerAll.contains("tiktok") || lowerAll.contains("musically"))) return new TargetMatch(pkg, lbl);
             }
         }
         for (GuardedApp app : AetherisStore.get(appContext).getFlattenedGuardedApps()) {
@@ -653,24 +792,10 @@ public class AetherisAiEngine {
         return null;
     }
 
-    private String pickNoRepeat(String poolKey, String[] pool) {
-        if (pool.length == 1) return pool[0];
-        Integer prev = lastPickedIndex.get(poolKey);
-        int idx = random.nextInt(pool.length);
-        if (prev != null && idx == prev) {
-            idx = (idx + 1 + random.nextInt(pool.length - 1)) % pool.length;
-        }
-        lastPickedIndex.put(poolKey, idx);
-        return pool[idx];
-    }
-
     private int extractRequestedMinutes(String lower) {
         Matcher m = MINUTES_PATTERN.matcher(lower);
         if (m.find()) {
-            try {
-                return Integer.parseInt(m.group(1));
-            } catch (NumberFormatException ignored) {
-            }
+            try { return Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) {}
         }
         return 0;
     }
@@ -682,13 +807,12 @@ public class AetherisAiEngine {
         return false;
     }
 
-    private String capitalize(String s) {
-        if (s == null || s.isEmpty()) return "Balanced";
-        return s.substring(0, 1).toUpperCase(Locale.US) + s.substring(1);
-    }
-
     public String randomOfflineIdea() {
-        return pickNoRepeat("offline", OFFLINE_BREAK_IDEAS);
+        Integer prev = lastPickedIndex.get("offline");
+        int idx = random.nextInt(OFFLINE_BREAK_IDEAS.length);
+        if (prev != null && idx == prev) idx = (idx + 1) % OFFLINE_BREAK_IDEAS.length;
+        lastPickedIndex.put("offline", idx);
+        return OFFLINE_BREAK_IDEAS[idx];
     }
 
     public void shutdown() {

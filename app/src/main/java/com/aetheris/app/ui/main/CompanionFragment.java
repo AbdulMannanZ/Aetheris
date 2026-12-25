@@ -113,9 +113,17 @@ public class CompanionFragment extends Fragment {
         if (!isAdded() || getContext() == null || tvAiModeBadge == null) return;
         String strictness = store.getStrictness();
         String modeLabel = strictness.substring(0, 1).toUpperCase(Locale.US) + strictness.substring(1);
-        boolean hasGemini = !store.getGeminiApiKey().isEmpty();
-        tvAiModeBadge.setText((hasGemini ? "Gemini Live AI · " : "Offline gatekeeper · ")
-                + modeLabel + " (" + store.getMaxDailyPassesPerTarget() + "/day)");
+        String key = store.getGeminiApiKey();
+        if (key.isEmpty()) {
+            tvAiModeBadge.setText("Offline gatekeeper · " + modeLabel + " (" + store.getMaxDailyPassesPerTarget() + "/day)");
+            tvAiModeBadge.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_ink_secondary));
+        } else if (store.isGeminiVerified()) {
+            tvAiModeBadge.setText("Gemini Live · " + store.getGeminiModel() + " · " + modeLabel);
+            tvAiModeBadge.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_teal));
+        } else {
+            tvAiModeBadge.setText("Gemini issue — check Apps tab · " + modeLabel);
+            tvAiModeBadge.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
+        }
         populateQuickPrompts();
     }
 
@@ -170,10 +178,14 @@ public class CompanionFragment extends Fragment {
         showTypingIndicator();
 
         btnSend.setEnabled(false);
-        aiEngine.evaluateRequest(text, reply -> {
+        aiEngine.evaluateRequest(text, messages, (reply, usedLiveGemini, liveError) -> {
             if (!isAdded() || getContext() == null) return;
             hideTypingIndicator();
             btnSend.setEnabled(true);
+            if (!liveError.isEmpty()) {
+                Toast.makeText(requireContext(), "Gemini fallback: " + liveError, Toast.LENGTH_LONG).show();
+            }
+            refreshModeBadgeAndPrompts();
             messages.add(reply);
             store.saveChatMessages(messages);
             appendMessageView(reply, true);

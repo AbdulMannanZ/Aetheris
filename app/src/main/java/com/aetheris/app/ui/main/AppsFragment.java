@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 
 import com.aetheris.app.R;
+import com.aetheris.app.ai.AetherisAiEngine;
 import com.aetheris.app.data.AetherisStore;
 import com.aetheris.app.model.AppGroup;
 import com.aetheris.app.ui.onboarding.OnboardingActivity;
@@ -34,9 +35,10 @@ public class AppsFragment extends Fragment {
     private AetherisStore store;
 
     private TextView tvPermUsage, tvPermAccess, tvPermNotif;
-    private TextView btnGentle, btnBalanced, btnFirm;
+    private TextView btnGentle, btnBalanced, btnFirm, tvGeminiStatus, btnSaveKey;
     private EditText etGeminiKey;
     private LinearLayout groupsContainer;
+    private AetherisAiEngine verifyEngine;
 
     @Nullable
     @Override
@@ -56,7 +58,10 @@ public class AppsFragment extends Fragment {
         btnBalanced = view.findViewById(R.id.btnStrictBalanced);
         btnFirm = view.findViewById(R.id.btnStrictFirm);
         etGeminiKey = view.findViewById(R.id.etGeminiKey);
+        tvGeminiStatus = view.findViewById(R.id.tvGeminiStatus);
+        btnSaveKey = view.findViewById(R.id.btnSaveKey);
         groupsContainer = view.findViewById(R.id.allAppsContainer);
+        verifyEngine = new AetherisAiEngine(requireContext());
 
         view.findViewById(R.id.btnRecapFromApps).setOnClickListener(v ->
                 startActivity(new Intent(requireContext(), WeeklyRecapActivity.class)));
@@ -73,12 +78,22 @@ public class AppsFragment extends Fragment {
         btnFirm.setOnClickListener(v -> selectStrictness(v, AetherisStore.STRICTNESS_FIRM));
 
         etGeminiKey.setText(store.getGeminiApiKey());
-        view.findViewById(R.id.btnSaveKey).setOnClickListener(v -> {
+        updateGeminiStatusUi();
+        btnSaveKey.setOnClickListener(v -> {
             String key = etGeminiKey.getText().toString().trim();
-            store.setGeminiApiKey(key);
-            Toast.makeText(requireContext(),
-                    key.isEmpty() ? "Using built-in offline gatekeeper" : "Gemini API key saved locally",
-                    Toast.LENGTH_SHORT).show();
+            btnSaveKey.setEnabled(false);
+            btnSaveKey.setText("Testing…");
+            tvGeminiStatus.setText("Verifying key & finding best Gemini model…");
+            tvGeminiStatus.setBackgroundResource(R.drawable.bg_pill_neutral);
+            tvGeminiStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_ink_secondary));
+
+            verifyEngine.verifyAndSelectModel(key, (ok, modelName, message) -> {
+                if (!isAdded() || getContext() == null) return;
+                btnSaveKey.setEnabled(true);
+                btnSaveKey.setText("Test & Save");
+                updateGeminiStatusUi();
+                Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show();
+            });
         });
 
         view.findViewById(R.id.btnCreateGroupApps).setOnClickListener(v ->
@@ -108,7 +123,33 @@ public class AppsFragment extends Fragment {
         super.onResume();
         updatePermissionBadges();
         updateStrictnessUi();
+        updateGeminiStatusUi();
         refreshGroupsUi();
+    }
+
+    @Override
+    public void onDestroyView() {
+        if (verifyEngine != null) verifyEngine.shutdown();
+        super.onDestroyView();
+    }
+
+    private void updateGeminiStatusUi() {
+        if (tvGeminiStatus == null || getContext() == null) return;
+        String key = store.getGeminiApiKey();
+        if (key.isEmpty()) {
+            tvGeminiStatus.setText("Offline gatekeeper active (add a key to enable Gemini)");
+            tvGeminiStatus.setBackgroundResource(R.drawable.bg_pill_neutral);
+            tvGeminiStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_ink_secondary));
+        } else if (store.isGeminiVerified()) {
+            tvGeminiStatus.setText("✓ Connected live · " + store.getGeminiModel());
+            tvGeminiStatus.setBackgroundResource(R.drawable.bg_pill_teal_soft);
+            tvGeminiStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_teal));
+        } else {
+            String err = store.getGeminiLastError();
+            tvGeminiStatus.setText(err.isEmpty() ? "Key saved — tap Test & Save to verify" : "⚠ " + err);
+            tvGeminiStatus.setBackgroundResource(R.drawable.bg_pill_coral_soft);
+            tvGeminiStatus.setTextColor(ContextCompat.getColor(requireContext(), R.color.aetheris_coral_dark));
+        }
     }
 
     public void refreshGroupsUi() {

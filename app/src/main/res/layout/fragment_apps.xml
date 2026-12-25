@@ -298,10 +298,24 @@
                     android:gravity="center"
                     android:paddingStart="16dp"
                     android:paddingEnd="16dp"
-                    android:text="Save"
+                    android:text="Test &amp; Save"
                     android:textColor="@color/white"
                     android:textSize="13sp" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvGeminiStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_pill_neutral"
+                android:paddingStart="12dp"
+                android:paddingTop="7dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="7dp"
+                android:text="Offline gatekeeper active (add a key to enable Gemini)"
+                android:textColor="@color/aetheris_ink_secondary"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
